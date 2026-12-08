@@ -1,0 +1,21 @@
+{
+  "name": "PomoPond",
+  "short_name": "PomoPond",
+  "description": "Minimalist focus timer & ambient desktop aquarium",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#081217",
+  "theme_color": "#09141a",
+  "icons": [
+    {
+      "src": "/pomopond-icon.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

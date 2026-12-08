@@ -1,0 +1,206 @@
+export type Rarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
+
+export type SubRarity = 'standard' | 'variant' | 'rare-in-tier';
+
+export type StarRank = 1 | 2 | 3;
+
+export interface FishSpecies {
+  id: string;
+  name: string;
+  rarity: Rarity;
+  subRarity: SubRarity;
+  baseGoldPerHour: number;
+  description: string;
+  /** Visual styling hints for both Canvas aquarium and SVG Fishdex/cards */
+  colors: {
+    primary: string;
+    secondary: string;
+    accent: string;
+    fin: string;
+  };
+  /** Relative body scale in the aquarium */
+  size: number;
+  /** Base swim speed in px/sec */
+  speed: number;
+  /** Preferred depth band (0 = top, 1 = bottom) */
+  depthRange: [number, number];
+  /** Shape archetype used by the renderer */
+  shape:
+    | 'guppy'
+    | 'tetra'
+    | 'corydoras'
+    | 'clownfish'
+    | 'tang'
+    | 'dragonet'
+    | 'seahorse'
+    | 'lionfish'
+    | 'seadragon'
+    | 'manta'
+    | 'jellyfish'
+    | 'oarfish'
+    | 'coelacanth'
+    | 'leviathan'
+    | 'koi';
+}
+
+export interface EggTierConfig {
+  tier: Rarity;
+  name: string;
+  cost: number;
+  incubationMinutes: number;
+  description: string;
+  probabilities: Record<Rarity, number>;
+}
+
+export interface OwnedFish {
+  id: string;
+  speciesId: string;
+  stars: StarRank;
+  inTank: boolean;
+}
+
+export interface FishdexEntry {
+  discovered: boolean;
+  maxStars: StarRank;
+  totalHatched: number;
+}
+
+export interface IncubatorState {
+  eggTier: Rarity;
+  minutesRemaining: number;
+  totalMinutes: number;
+}
+
+export interface GameState {
+  gold: number;
+  lastCollectedAt: number; // Unix ms
+  tankCapacity: number; // default 10
+  incubator: IncubatorState | null;
+  ownedFish: OwnedFish[];
+  fishdex: Record<string, FishdexEntry>;
+}
+
+export type TimerMode = 'focus' | 'shortBreak' | 'longBreak';
+
+export interface TimerPersistedState {
+  mode: TimerMode;
+  presetMinutes: 15 | 25 | 50;
+  /** Number of completed focus sessions in the current 4-session cycle (0..4) */
+  completedFocusInCycle: number;
+  status: 'idle' | 'running' | 'paused';
+  /** Unix ms timestamp when the current running session finishes (used for background/closed-tab persistence) */
+  endTime: number | null;
+  /** Remaining duration in ms when paused or idle */
+  remainingMs: number;
+  /** Total real duration in ms for the started session (accounts for dev fast mode if started in dev mode) */
+  sessionTotalMs: number;
+  /** Minutes credited to incubator upon focus completion (0 for breaks) */
+  sessionCreditMinutes: number;
+  /** Whether the active session was started in dev fast mode */
+  startedInDevMode: boolean;
+}
+
+export interface HatchResult {
+  fish: OwnedFish;
+  species: FishSpecies;
+  isNewDiscovery: boolean;
+  placedInTank: boolean;
+}
+
+export interface SessionCompletionEvent {
+  id: string;
+  mode: TimerMode;
+  nextMode: TimerMode;
+  completedAt: number;
+  creditedMinutes: number;
+  goldBonus: number;
+  eggReadyToHatch: boolean;
+  eggTier: Rarity | null;
+  completedWhileAway: boolean;
+  cycleCount: number;
+}
+
+export const RARITY_ORDER: Rarity[] = [
+  'common',
+  'uncommon',
+  'rare',
+  'epic',
+  'legendary',
+];
+
+export const RARITY_META: Record<
+  Rarity,
+  {
+    label: string;
+    text: string;
+    border: string;
+    bg: string;
+    badgeBg: string;
+    dot: string;
+    glow: string;
+    hex: string;
+  }
+> = {
+  common: {
+    label: 'Common',
+    text: 'text-slate-300',
+    border: 'border-slate-400/25',
+    bg: 'bg-slate-400/[0.06]',
+    badgeBg: 'bg-slate-400/15 text-slate-300 border-slate-400/25',
+    dot: 'bg-slate-400',
+    glow: 'shadow-slate-400/10',
+    hex: '#94a3b8',
+  },
+  uncommon: {
+    label: 'Uncommon',
+    text: 'text-emerald-300',
+    border: 'border-emerald-400/25',
+    bg: 'bg-emerald-400/[0.06]',
+    badgeBg: 'bg-emerald-400/15 text-emerald-300 border-emerald-400/25',
+    dot: 'bg-emerald-400',
+    glow: 'shadow-emerald-400/15',
+    hex: '#34d399',
+  },
+  rare: {
+    label: 'Rare',
+    text: 'text-sky-300',
+    border: 'border-sky-400/25',
+    bg: 'bg-sky-400/[0.06]',
+    badgeBg: 'bg-sky-400/15 text-sky-300 border-sky-400/25',
+    dot: 'bg-sky-400',
+    glow: 'shadow-sky-400/15',
+    hex: '#38bdf8',
+  },
+  epic: {
+    label: 'Epic',
+    text: 'text-violet-300',
+    border: 'border-violet-400/30',
+    bg: 'bg-violet-400/[0.07]',
+    badgeBg: 'bg-violet-400/15 text-violet-300 border-violet-400/30',
+    dot: 'bg-violet-400',
+    glow: 'shadow-violet-400/20',
+    hex: '#a78bfa',
+  },
+  legendary: {
+    label: 'Legendary',
+    text: 'text-amber-300',
+    border: 'border-amber-400/35',
+    bg: 'bg-amber-400/[0.08]',
+    badgeBg: 'bg-amber-400/15 text-amber-300 border-amber-400/35',
+    dot: 'bg-amber-400',
+    glow: 'shadow-amber-400/20',
+    hex: '#fbbf24',
+  },
+};
+
+export const SUB_RARITY_LABELS: Record<SubRarity, string> = {
+  standard: 'Standard',
+  variant: 'Variant',
+  'rare-in-tier': 'Rare-in-Tier',
+};
+
+export const STAR_MULTIPLIERS: Record<StarRank, number> = {
+  1: 1.0,
+  2: 2.5,
+  3: 6.5,
+};
