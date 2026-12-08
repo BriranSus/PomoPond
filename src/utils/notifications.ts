@@ -13,9 +13,10 @@ export async function registerNotificationServiceWorker(): Promise<ServiceWorker
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
     return null;
   }
+  const baseUrl = import.meta.env.BASE_URL;
   try {
-    const registration = await navigator.serviceWorker.register('/sw.js', {
-      scope: '/',
+    const registration = await navigator.serviceWorker.register(`${baseUrl}sw.js`, {
+      scope: baseUrl,
     });
     swRegistration = registration;
     return registration;
@@ -51,13 +52,14 @@ export async function sendWindowsNotification(
     return false;
   }
 
-  const iconUrl = new URL('/pomopond-icon.png', window.location.origin).href;
+  const baseUrl = import.meta.env.BASE_URL;
+  const iconUrl = new URL(`${baseUrl}pomopond-icon.png`, window.location.origin).href;
 
   // Prefer Service Worker showNotification — most reliable for Windows Action Center toasts + click-to-focus
   try {
     const reg =
       swRegistration ||
-      (await navigator.serviceWorker?.getRegistration('/')) ||
+      (await navigator.serviceWorker?.getRegistration(baseUrl)) ||
       (await navigator.serviceWorker?.ready);
 
     if (reg) {

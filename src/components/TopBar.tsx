@@ -51,7 +51,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       {/* Brand */}
       <div className="flex items-center gap-2.5">
         <img
-          src="/favicon.svg"
+          src={`${import.meta.env.BASE_URL}favicon.svg`}
           alt="PomoPond"
           className="w-7 h-7 rounded-lg shadow-sm ring-1 ring-teal-400/20"
         />

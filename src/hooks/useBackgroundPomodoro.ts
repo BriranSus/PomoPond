@@ -173,7 +173,7 @@ export function useBackgroundPomodoro({
   useEffect(() => {
     let worker: Worker | null = null;
     try {
-      worker = new Worker('/timer-worker.js');
+      worker = new Worker(`${import.meta.env.BASE_URL}timer-worker.js`);
       workerRef.current = worker;
 
       worker.onmessage = (event) => {

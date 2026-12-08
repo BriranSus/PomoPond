@@ -13,21 +13,28 @@ self.addEventListener('message', (event) => {
   if (!data || data.type !== 'SHOW_NOTIFICATION') return;
 
   const { title, body, tag } = data.payload || {};
+  const scopeUrl = self.registration.scope;
+  const iconUrl = new URL('pomopond-icon.png', scopeUrl).href;
+
   event.waitUntil(
     self.registration.showNotification(title || 'Pomodoro Completed', {
       body: body || 'Your focus session is complete.',
-      icon: '/pomopond-icon.png',
-      badge: '/pomopond-icon.png',
+      icon: iconUrl,
+      badge: iconUrl,
       tag: tag || 'pomopond-session-complete',
       renotify: true,
       silent: false,
-      data: { url: '/' },
+      data: { url: scopeUrl },
     })
   );
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
+  const targetUrl =
+    (event.notification.data && event.notification.data.url) ||
+    self.registration.scope;
+
   event.waitUntil(
     self.clients
       .matchAll({ type: 'window', includeUncontrolled: true })
@@ -38,7 +45,7 @@ self.addEventListener('notificationclick', (event) => {
           }
         }
         if (self.clients.openWindow) {
-          return self.clients.openWindow('/');
+          return self.clients.openWindow(targetUrl);
         }
         return undefined;
       })
