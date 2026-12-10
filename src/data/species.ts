@@ -8,9 +8,9 @@ export const FISH_SPECIES: FishSpecies[] = [
     rarity: 'common',
     subRarity: 'standard',
     baseGoldPerHour: 10,
-    description: 'Delicate fan-tailed swimmer that drifts calmly near the surface.',
+    description: 'Very common fish, fun fact some species of this fish lives in the gutter',
     story:
-      'Born in sunlit forest streams, the Guppy carries a tiny banner of silk wherever the current wanders. Pond keepers say its steady figure-eight patrols set the gentle rhythm for every long afternoon of deep work. Though small, it greets every returning focus session with an eager ripple near the glass.',
+      'Most fishkeeper like to keep guppies because of their resilience to many different kinds of environments, not to mention they are very easy to breed. Most office workers would look at a guppy and would be in peace especially after a long afternoon of deep work.',
     colors: {
       primary: '#7c9eb2',
       secondary: '#527385',
@@ -28,9 +28,9 @@ export const FISH_SPECIES: FishSpecies[] = [
     rarity: 'common',
     subRarity: 'variant',
     baseGoldPerHour: 15,
-    description: 'Slender shoaling fish marked by an iridescent cyan and crimson stripe.',
+    description: 'A small fish with a stripe of red and blue color base.',
     story:
-      'In the shaded blackwater tributaries of the deep canopy, Neon Tetras navigate twilight by flashing electric ribbons along their flanks. When the pond dims at dusk, a single Tetra can turn an ordinary corner of water into a quiet constellation. Observers swear they school tighter whenever the timer enters its final five minutes.',
+      'Neon tetras are known for their ability to adapt to different environments, making them a popular choice for fishkeepers. They are also known for their peaceful nature, making them a great addition to any community tank. Though keeping neon tetras might need atleast a 10 gallon tank because they school in a group of 10-15 other neon tetras.',
     colors: {
       primary: '#4b6578',
       secondary: '#38bdf8',
@@ -48,9 +48,9 @@ export const FISH_SPECIES: FishSpecies[] = [
     rarity: 'common',
     subRarity: 'rare-in-tier',
     baseGoldPerHour: 22,
-    description: 'Gentle pearlescent bottom-dweller that patrols the substrate.',
+    description: 'People in Indonesia call this the broombroom fish lmao',
     story:
-      'Cloaked in pale porcelain scales, the Albino Corydoras spends its days tidying forgotten pebbles with twitching whiskers. It rarely hurries, preferring the meditative calm of the riverbed while louder swimmers dart overhead. Every now and then it dashes to the surface for a single breath before drifting back to its quiet post.',
+      'Corydoras likes tidying pebbles or food with its whiskers. It is never in hurry for anything, always calm and waiting for the perfect opportunity to feast. It is sometimes a good reminder for us to take our time for some things and whether you are rushing or not, all will lead to the same end goal.',
     colors: {
       primary: '#e8ddd0',
       secondary: '#d4c3b2',
@@ -70,9 +70,9 @@ export const FISH_SPECIES: FishSpecies[] = [
     rarity: 'uncommon',
     subRarity: 'standard',
     baseGoldPerHour: 45,
-    description: 'Warm amber reef dweller with crisp ivory bands and a bobbing stride.',
+    description: 'Aint no way its Nemo from the hit anime Finding Dory',
     story:
-      'Fearless and fiercely loyal to its chosen nook, the Clownfish treats every swaying frond as a private fortress. Its bouncy, rhythmic swim looks playful, yet it keeps meticulous watch over the currents around its home. Divers admire how effortlessly it thrives amidst stinging anemones that would deter creatures ten times its size.',
+      'Nemos are clownfish which are known for their ability to thrive in the harsh environment of the sea, yet despite that they are still full of energy. Fun Fact: They are also known for their ability to change their sex to adapt to the environment, making them the first fish that can be trans.',
     colors: {
       primary: '#ea7a36',
       secondary: '#c85a1c',
@@ -90,9 +90,9 @@ export const FISH_SPECIES: FishSpecies[] = [
     rarity: 'uncommon',
     subRarity: 'variant',
     baseGoldPerHour: 65,
-    description: 'Deep cobalt surgeonfish accented with a sunlit yellow tail.',
+    description: 'No way its dory from the hit movie naruto.',
     story:
-      'Cutting brisk arcs through open coral gardens, the Blue Tang flashes its marigold tail like a lantern in deep indigo water. Curious by nature, it darts from one side of the reef to the other as if chasing a half-remembered errand. Yet whenever calm settles over the pond, it glides smoothly in wide, unhurried loops.',
+      'Cutting brisk arcs through open coral gardens, the Blue Tang flashes its marigold tail like a lantern in deep indigo water. Curious by nature, it darts from one side of the reef to the other as if chasing a half-remembered errand. Yet whenever calm settles over the pond, it glides smoothly in wide, unhurried loops. (From AI btw I cant think of shit currently)',
     colors: {
       primary: '#2563eb',
       secondary: '#1e3a8a',
@@ -110,9 +110,9 @@ export const FISH_SPECIES: FishSpecies[] = [
     rarity: 'uncommon',
     subRarity: 'rare-in-tier',
     baseGoldPerHour: 90,
-    description: 'Ornate twilight reef fish patterned in teal, tangerine, and indigo.',
+    description: 'Mmm Mandarin Orange.',
     story:
-      'Painted in swirls of turquoise and burnt orange that resemble hand-glazed lacquerware, the Mandarin Dragonet prefers the hush of dusk. Rather than rushing through open water, it hovers just above the seabed like a hummingbird inspecting coral crevices. Seeing one emerge in full light is considered a mark of rare patience.',
+      'This fish looks like it came from a chinese painting, with its vibrant colors and intricate patterns. They are also known for their territorial nature, making them a poor addition to any community tank. But they look cool tho.',
     colors: {
       primary: '#0ea5a4',
       secondary: '#f97316',
@@ -132,7 +132,7 @@ export const FISH_SPECIES: FishSpecies[] = [
     rarity: 'rare',
     subRarity: 'standard',
     baseGoldPerHour: 180,
-    description: 'Upright, unhurried glider propelled by a delicate fluttering dorsal fin.',
+    description: 'Honse',
     story:
       'Clinging to seagrass stems with its curled tail, the Seahorse watches the world pass in upright serenity. Its tiny dorsal fin beats dozens of times a second, yet its movement feels as weightless as a floating ember. Sailors once kept dried charms in its likeness, believing it guided travelers safely across restless tides.',
     colors: {
@@ -152,9 +152,9 @@ export const FISH_SPECIES: FishSpecies[] = [
     rarity: 'rare',
     subRarity: 'variant',
     baseGoldPerHour: 250,
-    description: 'Regal, slow-gliding predator crowned with plumed venomous rays.',
+    description: 'The lion does not concerns itself with being toxic to other fishes',
     story:
-      'Draped in striped crimson robes and a fan of needle-fine spines, the Lionfish drifts through the reef with unbothered aristocrat poise. It never chases in haste, trusting stillness and shadow to bring fortune within reach. Even the boldest tankmates politely yield the center lane when its plumed silhouette approaches.',
+      'The lionfish is a predatory fish that is known for its venomous spines. Its spiky appearance may be intimidating, but it is also a beautiful creature that is a sight to behold.',
     colors: {
       primary: '#b9483b',
       secondary: '#f1e4d1',
@@ -172,9 +172,9 @@ export const FISH_SPECIES: FishSpecies[] = [
     rarity: 'rare',
     subRarity: 'rare-in-tier',
     baseGoldPerHour: 340,
-    description: 'Botanical drift specialist camouflaged with translucent kelp-like fronds.',
+    description: 'Ts lowkirkenuinely looks like a leaf',
     story:
-      'Adorned with emerald appendages indistinguishable from drifting kelp, the Leafy Seadragon is an illusion woven by the southern oceans. It surrenders gracefully to gentle swells, propelled by gossamer fins too transparent to notice at first glance. Only when its golden eye blinks does the floating seaweed reveal a living spirit.',
+      'It spends its days impersonating weed, chilling',
     colors: {
       primary: '#65a373',
       secondary: '#3f7856',
@@ -196,7 +196,7 @@ export const FISH_SPECIES: FishSpecies[] = [
     baseGoldPerHour: 700,
     description: 'Graceful pelagic glider sweeping effortlessly through deep currents.',
     story:
-      'With broad obsidian wings that slice through the blue like a silent glider, the Manta Ray turns swimming into flight. It travels miles of open sea in effortless arcs, banking through shafts of sunlight with uncanny intelligence. Watching its slow wingbeats across the tank makes even the busiest workday feel spacious.',
+      'Gaymond',
     colors: {
       primary: '#33485c',
       secondary: '#1e2c3a',
@@ -214,9 +214,9 @@ export const FISH_SPECIES: FishSpecies[] = [
     rarity: 'epic',
     subRarity: 'variant',
     baseGoldPerHour: 950,
-    description: 'Translucent violet bell drifting on rhythmic, meditative pulses.',
+    description: 'Jellyfish made out of moon probably idk.',
     story:
-      'Shaped like a pale crescent moon caught beneath the waves, the Moon Jellyfish moves with a hypnotic pulse older than continents. Four luminous petals glow softly inside its bell as trailing filaments trace invisible currents. Having no hurry and no destination, it embodies pure, unhurried presence.',
+      'Shaped like a pale crescent moon caught beneath the ocean Having no hurry and no destination, it embodies pure, unhurried presence.',
     colors: {
       primary: '#c4b5fd',
       secondary: '#8b5cf6',
@@ -234,9 +234,9 @@ export const FISH_SPECIES: FishSpecies[] = [
     rarity: 'epic',
     subRarity: 'rare-in-tier',
     baseGoldPerHour: 1300,
-    description: 'Silvery abyssal ribbon with a sweeping crimson crest.',
+    description: `Oh shit it's the "we are fucked" fish.`,
     story:
-      'Long mistaken by ancient mariners for a sea serpent, the Giant Oarfish ripples through twilight depths like a ribbon of hammered silver. A scarlet crown trails behind its brow, flaring softly whenever it ascends from the abyssal trenches. To glimpse one swimming peacefully in still water is said to foretell a stretch of rare clarity.',
+      'It is said that if you see this fish, it means that the world is ending.',
     colors: {
       primary: '#cbd5e1',
       secondary: '#94a3b8',
@@ -256,9 +256,9 @@ export const FISH_SPECIES: FishSpecies[] = [
     rarity: 'legendary',
     subRarity: 'standard',
     baseGoldPerHour: 3000,
-    description: 'Ancient lobe-finned living fossil speckled with moonlit silver scales.',
+    description: `Isn't this fih ancient?`,
     story:
-      'Believed vanished for sixty-six million years, the Coelacanth endures in submarine caves untouched by passing eras. Its armored midnight scales carry flecks of starlight, and its lobed fins alternate like deliberate footsteps through deep time. Having outlasted empires and ice ages alike, it reminds every watcher that steady persistence conquers all.',
+      'Believed vanished for sixty-six million years, the Coelacanth endures in submarine caves untouched by passing eras. Its armored midnight scales carry flecks of starlight, and its lobed fins alternate like deliberate footsteps through deep time. Having outlasted empires and ice ages alike, it reminds every watcher that steady persistence conquers all. Like ur mom.',
     colors: {
       primary: '#2c5364',
       secondary: '#1a3644',
@@ -276,9 +276,9 @@ export const FISH_SPECIES: FishSpecies[] = [
     rarity: 'legendary',
     subRarity: 'variant',
     baseGoldPerHour: 4200,
-    description: 'Ethereal bioluminescent sovereign gliding silently through the abyss.',
+    description: 'Wtf',
     story:
-      'Forged where sunlight never reaches, the Ghost Leviathan weaves through the midnight zone wrapped in a cool cyan halo. Its translucent body reveals a glowing spine that pulses faintly like distant aurora reflected on dark glass. Though whispered of in deep-sea folklore as a phantom of the void, inside the pond it brings a hushed, awe-inspiring stillness.',
+      `Holy fuck that's a big ass fih.`,
     colors: {
       primary: '#67e8f9',
       secondary: '#0891b2',
@@ -296,9 +296,9 @@ export const FISH_SPECIES: FishSpecies[] = [
     rarity: 'legendary',
     subRarity: 'rare-in-tier',
     baseGoldPerHour: 6000,
-    description: 'Luminous golden-ivory carp trailed by flowing, star-flecked fins.',
+    description: 'Koi made out of pure gold and enchanted orphans.',
     story:
-      'Old mountain legends tell of a koi that climbed a waterfall of clouds and returned wearing molten gold and vermilion ink upon its back. Wherever its veil-like tail sweeps, faint ripples shimmer as though reflecting lantern light from a quiet temple courtyard. Only the most dedicated focus keepers ever welcome this mythic guardian into their pond.',
+      `This fish illegally prints money for you, that's his secret.`,
     colors: {
       primary: '#f8fafc',
       secondary: '#f59e0b',
