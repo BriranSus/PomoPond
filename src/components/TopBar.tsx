@@ -1,32 +1,36 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Bell,
   BellOff,
   Coins,
-  FlaskConical,
-  Plus,
+  Loader2,
   TrendingUp,
+  Volume1,
   Volume2,
   VolumeX,
   Waves,
 } from 'lucide-react';
+import { UserProfile } from '../types';
 import { NotificationPermissionState } from '../utils/notifications';
 import { formatGold, OfflineGoldSnapshot } from '../utils/offlineGold';
+import { UserAvatar } from './UserAvatar';
 
 interface TopBarProps {
   gold: number;
   activeTankCount: number;
   tankCapacity: number;
   offlineSnapshot: OfflineGoldSnapshot;
+  collectingGold: boolean;
   onCollectGold: () => void;
-  devFastMode: boolean;
-  onToggleDevFastMode: () => void;
-  onDevAddGold: () => void;
-  soundEnabled: boolean;
-  onToggleSound: () => void;
+  audioMuted: boolean;
+  audioVolume: number;
+  onToggleMute: () => void;
+  onChangeVolume: (vol: number) => void;
   notificationPermission: NotificationPermissionState;
   onRequestNotifications: () => void;
   onTestNotification: () => void;
+  profile: UserProfile | null;
+  onOpenProfile: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -34,17 +38,27 @@ export const TopBar: React.FC<TopBarProps> = ({
   activeTankCount,
   tankCapacity,
   offlineSnapshot,
+  collectingGold,
   onCollectGold,
-  devFastMode,
-  onToggleDevFastMode,
-  onDevAddGold,
-  soundEnabled,
-  onToggleSound,
+  audioMuted,
+  audioVolume,
+  onToggleMute,
+  onChangeVolume,
   notificationPermission,
   onRequestNotifications,
   onTestNotification,
+  profile,
+  onOpenProfile,
 }) => {
-  const canCollect = offlineSnapshot.accumulatedGold >= 0.1;
+  const [showVolumeSlider, setShowVolumeSlider] = useState(false);
+  const canCollect = offlineSnapshot.accumulatedGold >= 0.1 && !collectingGold;
+
+  const VolumeIcon =
+    audioMuted || audioVolume <= 0
+      ? VolumeX
+      : audioVolume < 0.5
+      ? Volume1
+      : Volume2;
 
   return (
     <header className="relative z-20 flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-[#07131a]/80 backdrop-blur-md border-b border-white/[0.06]">
@@ -91,15 +105,15 @@ export const TopBar: React.FC<TopBarProps> = ({
           </span>
         </div>
 
-        {/* Offline Gold Collector */}
+        {/* Server-Validated Offline Gold Collector */}
         <button
           type="button"
           onClick={onCollectGold}
           disabled={!canCollect}
           title={
             canCollect
-              ? `Collect ${formatGold(offlineSnapshot.accumulatedGold)} Gold (capped at 8h)`
-              : 'Add fish to your tank to accumulate idle gold (8h offline cap)'
+              ? `Collect ${formatGold(offlineSnapshot.accumulatedGold)} Gold (server-verified 8h cap)`
+              : 'Idle gold accumulates continuously up to 8 hours (server-synced)'
           }
           className={`group flex items-center gap-2.5 px-3 py-1.5 rounded-lg border text-xs transition-all ${
             canCollect
@@ -109,8 +123,13 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <div className="flex flex-col items-start gap-1">
             <div className="flex items-center gap-1.5 leading-none">
+              {collectingGold ? (
+                <Loader2 className="w-3 h-3 animate-spin text-teal-300" />
+              ) : null}
               <span className="font-medium">
-                {canCollect
+                {collectingGold
+                  ? 'Collecting...'
+                  : canCollect
                   ? `Collect +${formatGold(offlineSnapshot.accumulatedGold)} G`
                   : 'Idle Vault'}
               </span>
@@ -130,7 +149,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         </button>
       </div>
 
-      {/* Right Utilities: Notifications, Sound, Dev Fast Mode */}
+      {/* Right Utilities: Notifications, Audio Volume, Profile */}
       <div className="flex items-center gap-1.5">
         {notificationPermission === 'granted' ? (
           <button
@@ -143,7 +162,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               <Bell className="w-3.5 h-3.5 text-teal-300" />
               <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-emerald-400" />
             </span>
-            <span className="hidden md:inline">Alerts On</span>
+            <span className="hidden lg:inline">Alerts On</span>
           </button>
         ) : (
           <button
@@ -158,49 +177,64 @@ export const TopBar: React.FC<TopBarProps> = ({
             className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] text-xs text-slate-400 hover:text-slate-200 transition-colors cursor-pointer disabled:opacity-40"
           >
             <BellOff className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">
+            <span className="hidden lg:inline">
               {notificationPermission === 'denied' ? 'Blocked' : 'Enable Alerts'}
             </span>
           </button>
         )}
 
-        <button
-          type="button"
-          onClick={onToggleSound}
-          title={soundEnabled ? 'Mute completion chime' : 'Unmute completion chime'}
-          className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
+        {/* Compact Mute + Volume Control */}
+        <div
+          className="relative flex items-center"
+          onMouseEnter={() => setShowVolumeSlider(true)}
+          onMouseLeave={() => setShowVolumeSlider(false)}
         >
-          {soundEnabled ? (
-            <Volume2 className="w-3.5 h-3.5 text-slate-300" />
-          ) : (
-            <VolumeX className="w-3.5 h-3.5" />
-          )}
-        </button>
-
-        {/* Dev Fast Mode toggle */}
-        <button
-          type="button"
-          onClick={onToggleDevFastMode}
-          title="Dev Fast Mode: 25m focus session finishes in 5 seconds for quick testing"
-          className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs transition-colors cursor-pointer ${
-            devFastMode
-              ? 'bg-amber-400/15 border-amber-400/35 text-amber-200'
-              : 'bg-white/[0.03] hover:bg-white/[0.07] border-white/[0.06] text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <FlaskConical className="w-3.5 h-3.5" />
-          <span>Dev{devFastMode ? ' Fast' : ''}</span>
-        </button>
-
-        {devFastMode && (
           <button
             type="button"
-            onClick={onDevAddGold}
-            title="Dev helper: add 5,000 Gold"
-            className="flex items-center gap-0.5 px-2 py-1.5 rounded-lg bg-amber-400/10 hover:bg-amber-400/20 border border-amber-400/30 text-[11px] font-medium text-amber-200 transition-colors cursor-pointer"
+            onClick={onToggleMute}
+            title={audioMuted ? 'Unmute OST & SFX' : 'Mute OST & SFX'}
+            className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] text-slate-300 hover:text-slate-100 transition-colors cursor-pointer"
           >
-            <Plus className="w-3 h-3" />
-            5k G
+            <VolumeIcon className="w-3.5 h-3.5" />
+          </button>
+
+          {showVolumeSlider && (
+            <div className="absolute right-0 top-full pt-1.5 z-40">
+              <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[#0a1a23]/95 border border-white/[0.1] shadow-xl backdrop-blur-md">
+                <span className="text-[10px] text-slate-400 w-7 tabular-nums">
+                  {audioMuted ? '0%' : `${Math.round(audioVolume * 100)}%`}
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={audioMuted ? 0 : audioVolume}
+                  onChange={(e) => onChangeVolume(parseFloat(e.target.value))}
+                  aria-label="Audio volume"
+                  className="w-24 accent-teal-400 cursor-pointer h-1"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* User Profile Button */}
+        {profile && (
+          <button
+            type="button"
+            onClick={onOpenProfile}
+            title="View & edit profile"
+            className="flex items-center gap-2 pl-1.5 pr-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.07] text-xs text-slate-200 transition-colors cursor-pointer"
+          >
+            <UserAvatar
+              avatarUrl={profile.avatar_url}
+              displayName={profile.display_name}
+              size="xs"
+            />
+            <span className="hidden md:inline max-w-[96px] truncate font-medium">
+              {profile.display_name}
+            </span>
           </button>
         )}
       </div>

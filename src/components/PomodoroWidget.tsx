@@ -3,7 +3,6 @@ import {
   Bell,
   Coffee,
   Egg,
-  FastForward,
   Pause,
   Play,
   RotateCcw,
@@ -26,7 +25,6 @@ interface PomodoroWidgetProps {
   displayRemainingMs: number;
   progressRatio: number;
   incubator: IncubatorState | null;
-  devFastMode: boolean;
   notificationPermission: NotificationPermissionState;
   onSelectPreset: (minutes: 15 | 25 | 50) => void;
   onSelectMode: (mode: TimerMode) => void;
@@ -34,7 +32,6 @@ interface PomodoroWidgetProps {
   onStart: () => void;
   onPause: () => void;
   onReset: () => void;
-  onDevCompleteNow: () => void;
   onHatch: () => void;
   onOpenShop: () => void;
   onRequestNotifications: () => void;
@@ -60,7 +57,6 @@ export const PomodoroWidget: React.FC<PomodoroWidgetProps> = ({
   displayRemainingMs,
   progressRatio,
   incubator,
-  devFastMode,
   notificationPermission,
   onSelectPreset,
   onSelectMode,
@@ -68,7 +64,6 @@ export const PomodoroWidget: React.FC<PomodoroWidgetProps> = ({
   onStart,
   onPause,
   onReset,
-  onDevCompleteNow,
   onHatch,
   onOpenShop,
   onRequestNotifications,
@@ -213,11 +208,7 @@ export const PomodoroWidget: React.FC<PomodoroWidgetProps> = ({
           {formatCountdown(displayRemainingMs)}
         </div>
         <div className="mt-1.5 text-[11px] text-slate-400">
-          {devFastMode
-            ? isFocus
-              ? `Dev Fast · Credits ${timer.sessionCreditMinutes}m on finish`
-              : `Dev Fast · ${isLongBreak ? '15m' : '5m'} break accelerated`
-            : isRunning
+          {isRunning
             ? 'Runs in background while you work'
             : isFocus
             ? `Completing awards ${
@@ -305,17 +296,6 @@ export const PomodoroWidget: React.FC<PomodoroWidgetProps> = ({
         >
           <RotateCcw className="w-3.5 h-3.5" />
         </button>
-
-        {devFastMode && (
-          <button
-            type="button"
-            onClick={onDevCompleteNow}
-            title="Dev: complete current session or break immediately"
-            className="p-2 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/30 text-amber-200 transition-colors cursor-pointer"
-          >
-            <FastForward className="w-3.5 h-3.5" />
-          </button>
-        )}
       </div>
 
       {/* Subtle notification prompt if permission not yet granted */}

@@ -2,9 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { TimerMode, TimerPersistedState } from '../types';
 import { loadTimerState, saveTimerState } from '../utils/storage';
 
-// In Dev Fast Mode: 1 real second = 5 focus minutes (25m -> 5s, 15m -> 3s, 5m -> 1s)
-const DEV_MS_PER_FOCUS_MINUTE = 200;
-const NORMAL_MS_PER_FOCUS_MINUTE = 60_000;
+const MS_PER_MINUTE = 60_000;
 
 export const SHORT_BREAK_MINUTES = 5;
 export const LONG_BREAK_MINUTES = 15;
@@ -16,8 +14,8 @@ export function getModeMinutes(mode: TimerMode, presetMinutes: 15 | 25 | 50): nu
   return presetMinutes;
 }
 
-export function getDurationMs(minutes: number, devFastMode: boolean): number {
-  return minutes * (devFastMode ? DEV_MS_PER_FOCUS_MINUTE : NORMAL_MS_PER_FOCUS_MINUTE);
+export function getDurationMs(minutes: number): number {
+  return minutes * MS_PER_MINUTE;
 }
 
 export interface SessionCompletePayload {
@@ -29,12 +27,10 @@ export interface SessionCompletePayload {
 }
 
 interface UseBackgroundPomodoroOptions {
-  devFastMode: boolean;
   onSessionComplete: (payload: SessionCompletePayload) => void;
 }
 
 export function useBackgroundPomodoro({
-  devFastMode,
   onSessionComplete,
 }: UseBackgroundPomodoroOptions) {
   const [timer, setTimer] = useState<TimerPersistedState>(() => loadTimerState());
@@ -49,34 +45,15 @@ export function useBackgroundPomodoro({
   const workerRef = useRef<Worker | null>(null);
   const timerRef = useRef<TimerPersistedState>(timer);
   const onCompleteRef = useRef(onSessionComplete);
-  const devFastModeRef = useRef(devFastMode);
   const completingLockRef = useRef(false);
 
   timerRef.current = timer;
   onCompleteRef.current = onSessionComplete;
-  devFastModeRef.current = devFastMode;
 
   // Persist timer state on every change
   useEffect(() => {
     saveTimerState(timer);
   }, [timer]);
-
-  // Sync idle duration when toggling devFastMode
-  useEffect(() => {
-    setTimer((prev) => {
-      if (prev.status !== 'idle') return prev;
-      const mins = getModeMinutes(prev.mode, prev.presetMinutes);
-      const newMs = getDurationMs(mins, devFastMode);
-      setDisplayRemainingMs(newMs);
-      return {
-        ...prev,
-        remainingMs: newMs,
-        sessionTotalMs: newMs,
-        sessionCreditMinutes: prev.mode === 'focus' ? prev.presetMinutes : 0,
-        startedInDevMode: devFastMode,
-      };
-    });
-  }, [devFastMode]);
 
   const transitionAfterCompletion = useCallback(
     (completedState: TimerPersistedState, completedWhileAway: boolean) => {
@@ -99,13 +76,12 @@ export function useBackgroundPomodoro({
         nextMode = 'focus';
         nextCycleCount = 0;
       } else {
-        // shortBreak -> back to focus
         nextMode = 'focus';
         nextCycleCount = completedState.completedFocusInCycle;
       }
 
       const nextMinutes = getModeMinutes(nextMode, completedState.presetMinutes);
-      const nextMs = getDurationMs(nextMinutes, devFastModeRef.current);
+      const nextMs = getDurationMs(nextMinutes);
 
       const nextState: TimerPersistedState = {
         mode: nextMode,
@@ -117,7 +93,6 @@ export function useBackgroundPomodoro({
         sessionTotalMs: nextMs,
         sessionCreditMinutes:
           nextMode === 'focus' ? completedState.presetMinutes : 0,
-        startedInDevMode: devFastModeRef.current,
       };
 
       timerRef.current = nextState;
@@ -153,7 +128,6 @@ export function useBackgroundPomodoro({
     [transitionAfterCompletion]
   );
 
-  // Reconcile against wall-clock endTime on mount, visibilitychange, and focus
   const reconcileWithClock = useCallback(
     (isInitialOrReturn: boolean) => {
       const current = timerRef.current;
@@ -227,7 +201,6 @@ export function useBackgroundPomodoro({
     };
   }, [finishCurrentSession, reconcileWithClock]);
 
-  // Update browser tab title cleanly for Focus, Short Break, and Long Break
   useEffect(() => {
     const modeTag =
       timer.mode === 'shortBreak'
@@ -248,54 +221,46 @@ export function useBackgroundPomodoro({
     }
   }, [timer.status, timer.mode, displayRemainingMs]);
 
-  const selectPreset = useCallback(
-    (minutes: 15 | 25 | 50) => {
-      workerRef.current?.postMessage({ type: 'STOP' });
-      const durationMs = getDurationMs(minutes, devFastMode);
-      setTimer((prev) => {
-        const next: TimerPersistedState = {
-          ...prev,
-          mode: 'focus',
-          presetMinutes: minutes,
-          status: 'idle',
-          endTime: null,
-          remainingMs: durationMs,
-          sessionTotalMs: durationMs,
-          sessionCreditMinutes: minutes,
-          startedInDevMode: devFastMode,
-        };
-        timerRef.current = next;
-        return next;
-      });
-      setDisplayRemainingMs(durationMs);
-    },
-    [devFastMode]
-  );
-
-  const selectMode = useCallback(
-    (mode: TimerMode) => {
-      const current = timerRef.current;
-      if (current.status === 'running') return;
-      workerRef.current?.postMessage({ type: 'STOP' });
-
-      const mins = getModeMinutes(mode, current.presetMinutes);
-      const durationMs = getDurationMs(mins, devFastMode);
+  const selectPreset = useCallback((minutes: 15 | 25 | 50) => {
+    workerRef.current?.postMessage({ type: 'STOP' });
+    const durationMs = getDurationMs(minutes);
+    setTimer((prev) => {
       const next: TimerPersistedState = {
-        ...current,
-        mode,
+        ...prev,
+        mode: 'focus',
+        presetMinutes: minutes,
         status: 'idle',
         endTime: null,
         remainingMs: durationMs,
         sessionTotalMs: durationMs,
-        sessionCreditMinutes: mode === 'focus' ? current.presetMinutes : 0,
-        startedInDevMode: devFastMode,
+        sessionCreditMinutes: minutes,
       };
       timerRef.current = next;
-      setTimer(next);
-      setDisplayRemainingMs(durationMs);
-    },
-    [devFastMode]
-  );
+      return next;
+    });
+    setDisplayRemainingMs(durationMs);
+  }, []);
+
+  const selectMode = useCallback((mode: TimerMode) => {
+    const current = timerRef.current;
+    if (current.status === 'running') return;
+    workerRef.current?.postMessage({ type: 'STOP' });
+
+    const mins = getModeMinutes(mode, current.presetMinutes);
+    const durationMs = getDurationMs(mins);
+    const next: TimerPersistedState = {
+      ...current,
+      mode,
+      status: 'idle',
+      endTime: null,
+      remainingMs: durationMs,
+      sessionTotalMs: durationMs,
+      sessionCreditMinutes: mode === 'focus' ? current.presetMinutes : 0,
+    };
+    timerRef.current = next;
+    setTimer(next);
+    setDisplayRemainingMs(durationMs);
+  }, []);
 
   const skipBreak = useCallback(() => {
     const current = timerRef.current;
@@ -304,7 +269,7 @@ export function useBackgroundPomodoro({
 
     const resetCycle =
       current.mode === 'longBreak' ? 0 : current.completedFocusInCycle;
-    const durationMs = getDurationMs(current.presetMinutes, devFastMode);
+    const durationMs = getDurationMs(current.presetMinutes);
     const next: TimerPersistedState = {
       ...current,
       mode: 'focus',
@@ -314,12 +279,11 @@ export function useBackgroundPomodoro({
       remainingMs: durationMs,
       sessionTotalMs: durationMs,
       sessionCreditMinutes: current.presetMinutes,
-      startedInDevMode: devFastMode,
     };
     timerRef.current = next;
     setTimer(next);
     setDisplayRemainingMs(durationMs);
-  }, [devFastMode]);
+  }, []);
 
   const start = useCallback(() => {
     const current = timerRef.current;
@@ -328,7 +292,7 @@ export function useBackgroundPomodoro({
     const isFresh = current.status === 'idle';
     const modeMins = getModeMinutes(current.mode, current.presetMinutes);
     const remainingMs = isFresh
-      ? getDurationMs(modeMins, devFastMode)
+      ? getDurationMs(modeMins)
       : Math.max(1000, current.remainingMs);
     const totalMs = isFresh ? remainingMs : current.sessionTotalMs;
     const endTime = Date.now() + remainingMs;
@@ -345,14 +309,13 @@ export function useBackgroundPomodoro({
             ? current.presetMinutes
             : current.sessionCreditMinutes
           : 0,
-      startedInDevMode: isFresh ? devFastMode : current.startedInDevMode,
     };
 
     timerRef.current = next;
     setTimer(next);
     setDisplayRemainingMs(remainingMs);
     workerRef.current?.postMessage({ type: 'START', targetEndTime: endTime });
-  }, [devFastMode]);
+  }, []);
 
   const pause = useCallback(() => {
     const current = timerRef.current;
@@ -375,7 +338,7 @@ export function useBackgroundPomodoro({
     workerRef.current?.postMessage({ type: 'STOP' });
     const current = timerRef.current;
     const mins = getModeMinutes(current.mode, current.presetMinutes);
-    const durationMs = getDurationMs(mins, devFastMode);
+    const durationMs = getDurationMs(mins);
     const next: TimerPersistedState = {
       ...current,
       status: 'idle',
@@ -384,27 +347,11 @@ export function useBackgroundPomodoro({
       sessionTotalMs: durationMs,
       sessionCreditMinutes:
         current.mode === 'focus' ? current.presetMinutes : 0,
-      startedInDevMode: devFastMode,
     };
     timerRef.current = next;
     setTimer(next);
     setDisplayRemainingMs(durationMs);
-  }, [devFastMode]);
-
-  const completeImmediately = useCallback(() => {
-    const current = timerRef.current;
-    if (current.status === 'running') {
-      finishCurrentSession(false);
-    } else {
-      // Dev helper: finish the currently selected mode directly
-      const simulated: TimerPersistedState = {
-        ...current,
-        sessionCreditMinutes:
-          current.mode === 'focus' ? current.presetMinutes : 0,
-      };
-      transitionAfterCompletion(simulated, false);
-    }
-  }, [finishCurrentSession, transitionAfterCompletion]);
+  }, []);
 
   const progressRatio =
     timer.sessionTotalMs > 0
@@ -421,6 +368,5 @@ export function useBackgroundPomodoro({
     start,
     pause,
     reset,
-    completeImmediately,
   };
 }

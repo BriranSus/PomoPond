@@ -11,6 +11,8 @@ export interface FishSpecies {
   subRarity: SubRarity;
   baseGoldPerHour: number;
   description: string;
+  /** Evocative 2-3 sentence Fishdex lore / short story */
+  story: string;
   /** Visual styling hints for both Canvas aquarium and SVG Fishdex/cards */
   colors: {
     primary: string;
@@ -92,12 +94,10 @@ export interface TimerPersistedState {
   endTime: number | null;
   /** Remaining duration in ms when paused or idle */
   remainingMs: number;
-  /** Total real duration in ms for the started session (accounts for dev fast mode if started in dev mode) */
+  /** Total real duration in ms for the started session */
   sessionTotalMs: number;
   /** Minutes credited to incubator upon focus completion (0 for breaks) */
   sessionCreditMinutes: number;
-  /** Whether the active session was started in dev fast mode */
-  startedInDevMode: boolean;
 }
 
 export interface HatchResult {
@@ -105,6 +105,29 @@ export interface HatchResult {
   species: FishSpecies;
   isNewDiscovery: boolean;
   placedInTank: boolean;
+}
+
+export interface UserProfile {
+  id: string;
+  display_name: string;
+  avatar_url: string | null;
+  total_focus_minutes: number;
+  total_sessions_completed: number;
+  created_at: string;
+}
+
+export type FriendshipStatus = 'pending' | 'accepted' | 'declined';
+
+export interface FriendshipRecord {
+  id: string;
+  requester_id: string;
+  addressee_id: string;
+  status: FriendshipStatus;
+  created_at: string;
+}
+
+export interface FriendshipWithProfile extends FriendshipRecord {
+  otherProfile: UserProfile;
 }
 
 export interface SessionCompletionEvent {

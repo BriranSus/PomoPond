@@ -1,0 +1,243 @@
+/**
+ * PomoPond AudioManager
+ * - Unlocks Web Audio & HTML5 Audio cleanly on the "Click to Start" user gesture
+ * - Synthesizes a soft water-chime + bubble SFX on start and Pomodoro completion
+ * - Loops background OST from `${BASE_URL}audio/ost.mp3` when present (handles missing file gracefully)
+ */
+
+class AudioManager {
+  private audioCtx: AudioContext | null = null;
+  private bgm: HTMLAudioElement | null = null;
+  private ostChecked = false;
+  private ostAvailable = false;
+  private started = false;
+  private muted = false;
+  private volume = 0.45;
+
+  constructor() {
+    this.muted = false;
+    this.volume = 0.45;
+  }
+
+  private getOstUrl(): string {
+    const base = import.meta.env.BASE_URL || '/';
+    return `${base}audio/ost.mp3`;
+  }
+
+  private ensureContext(): AudioContext | null {
+    if (typeof window === 'undefined') return null;
+    if (!this.audioCtx) {
+      const Ctx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (Ctx) {
+        this.audioCtx = new Ctx();
+      }
+    }
+    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+      this.audioCtx.resume().catch(() => {});
+    }
+    return this.audioCtx;
+  }
+
+  public initPreferences(muted: boolean, volume: number): void {
+    this.muted = muted;
+    this.volume = Math.max(0, Math.min(1, volume));
+    this.applyBgmState();
+  }
+
+  public isMuted(): boolean {
+    return this.muted;
+  }
+
+  public getVolume(): number {
+    return this.volume;
+  }
+
+  public setMuted(muted: boolean): void {
+    this.muted = muted;
+    this.applyBgmState();
+  }
+
+  public toggleMute(): boolean {
+    this.muted = !this.muted;
+    this.applyBgmState();
+    return this.muted;
+  }
+
+  public setVolume(volume: number): void {
+    this.volume = Math.max(0, Math.min(1, volume));
+    if (this.volume > 0 && this.muted) {
+      this.muted = false;
+    }
+    this.applyBgmState();
+  }
+
+  private applyBgmState(): void {
+    if (!this.bgm) return;
+    this.bgm.volume = this.muted ? 0 : this.volume;
+    this.bgm.muted = this.muted;
+
+    if (this.started && this.ostAvailable) {
+      if (this.muted || this.volume <= 0) {
+        if (!this.bgm.paused) {
+          this.bgm.pause();
+        }
+      } else if (this.bgm.paused) {
+        this.bgm.play().catch(() => {});
+      }
+    }
+  }
+
+  /**
+   * Called directly from the "Click to Start" user gesture.
+   * Plays the soft water-chime + bubble SFX and begins looping the OST if present.
+   */
+  public async unlockAndStart(): Promise<void> {
+    this.started = true;
+    this.ensureContext();
+    this.playStartChime();
+    await this.startOstIfAvailable();
+  }
+
+  private async startOstIfAvailable(): Promise<void> {
+    if (typeof window === 'undefined') return;
+    const url = this.getOstUrl();
+
+    if (!this.ostChecked) {
+      this.ostChecked = true;
+      try {
+        const res = await fetch(url, { method: 'HEAD' });
+        const ct = res.headers.get('content-type') || '';
+        this.ostAvailable =
+          res.ok &&
+          !ct.includes('text/html') &&
+          (ct.includes('audio') ||
+            ct.includes('octet-stream') ||
+            ct === '');
+      } catch {
+        this.ostAvailable = false;
+      }
+    }
+
+    if (!this.ostAvailable) return;
+
+    if (!this.bgm) {
+      const audio = new Audio(url);
+      audio.loop = true;
+      audio.preload = 'auto';
+      audio.addEventListener('error', () => {
+        this.ostAvailable = false;
+      });
+      this.bgm = audio;
+    }
+
+    this.applyBgmState();
+    if (!this.muted && this.volume > 0) {
+      try {
+        await this.bgm.play();
+      } catch {
+        // Autoplay or decoding blocked — ignore cleanly
+      }
+    }
+  }
+
+  /**
+   * Soft water-chime + gentle rising bubble effect on "Click to Start".
+   */
+  public playStartChime(): void {
+    if (this.muted || this.volume <= 0) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    try {
+      const now = ctx.currentTime;
+      const gainScale = Math.max(0.15, this.volume) * 0.22;
+
+      // Delicate harmonic water-chime triad (D5 -> A5 -> F#6)
+      const notes = [
+        { freq: 587.33, delay: 0.0, dur: 0.9 },
+        { freq: 880.0, delay: 0.11, dur: 0.95 },
+        { freq: 1174.66, delay: 0.22, dur: 1.05 },
+      ];
+
+      for (const n of notes) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(n.freq, now + n.delay);
+
+        gain.gain.setValueAtTime(0.0001, now + n.delay);
+        gain.gain.exponentialRampToValueAtTime(gainScale * 0.55, now + n.delay + 0.025);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + n.delay + n.dur);
+
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + n.delay);
+        osc.stop(now + n.delay + n.dur + 0.05);
+      }
+
+      // Subtle rising water bubble bloop
+      const bubbleOsc = ctx.createOscillator();
+      const bubbleGain = ctx.createGain();
+      bubbleOsc.type = 'sine';
+      bubbleOsc.frequency.setValueAtTime(310, now + 0.06);
+      bubbleOsc.frequency.exponentialRampToValueAtTime(740, now + 0.19);
+
+      bubbleGain.gain.setValueAtTime(0.0001, now + 0.06);
+      bubbleGain.gain.exponentialRampToValueAtTime(gainScale * 0.45, now + 0.09);
+      bubbleGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.21);
+
+      bubbleOsc.connect(bubbleGain);
+      bubbleGain.connect(ctx.destination);
+      bubbleOsc.start(now + 0.06);
+      bubbleOsc.stop(now + 0.23);
+    } catch {
+      // Ignore audio errors
+    }
+  }
+
+  /**
+   * Gentle workplace-friendly chime for Pomodoro / break completion.
+   */
+  public playCompletionChime(): void {
+    if (this.muted || this.volume <= 0) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    try {
+      const now = ctx.currentTime;
+      const gainScale = Math.max(0.15, this.volume) * 0.2;
+      const notes = [523.25, 659.25]; // C5 -> E5
+
+      notes.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + idx * 0.16);
+
+        gain.gain.setValueAtTime(0.0001, now + idx * 0.16);
+        gain.gain.exponentialRampToValueAtTime(gainScale, now + idx * 0.16 + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.16 + 0.55);
+
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + idx * 0.16);
+        osc.stop(now + idx * 0.16 + 0.6);
+      });
+    } catch {
+      // Ignore audio errors
+    }
+  }
+
+  public stopBgm(): void {
+    this.started = false;
+    if (this.bgm && !this.bgm.paused) {
+      this.bgm.pause();
+      this.bgm.currentTime = 0;
+    }
+  }
+}
+
+export const audioManager = new AudioManager();

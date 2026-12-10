@@ -1,83 +1,126 @@
 import { FISH_SPECIES } from '../data/species';
 import { FishdexEntry, GameState, TimerPersistedState } from '../types';
 
-export const GAME_STATE_KEY = 'pomopond_game_state_v1';
+export const LEGACY_GAME_STATE_KEY = 'pomopond_game_state_v1';
+export const MIGRATION_DISMISSED_KEY = 'pomopond_migration_dismissed_v1';
 export const TIMER_STATE_KEY = 'pomopond_timer_state_v1';
 export const PREFS_KEY = 'pomopond_prefs_v1';
 
 export interface UserPrefs {
-  devFastMode: boolean;
-  soundEnabled: boolean;
+  audioMuted: boolean;
+  audioVolume: number; // 0..1
 }
 
-export function createInitialFishdex(): Record<string, FishdexEntry> {
+export function createInitialFishdex(starterDiscovered = true): Record<string, FishdexEntry> {
   const dex: Record<string, FishdexEntry> = {};
   for (const species of FISH_SPECIES) {
+    const isStarter = starterDiscovered && species.id === 'guppy';
     dex[species.id] = {
-      discovered: false,
+      discovered: isStarter,
       maxStars: 1,
-      totalHatched: 0,
+      totalHatched: isStarter ? 1 : 0,
     };
   }
   return dex;
 }
 
-export function createInitialGameState(): GameState {
+export function normalizeFishdex(
+  raw: Record<string, Partial<FishdexEntry>> | null | undefined,
+  starterDiscovered = false
+): Record<string, FishdexEntry> {
+  const merged = createInitialFishdex(starterDiscovered);
+  if (raw && typeof raw === 'object') {
+    for (const species of FISH_SPECIES) {
+      const entry = raw[species.id];
+      if (entry) {
+        merged[species.id] = {
+          discovered: Boolean(entry.discovered),
+          maxStars: entry.maxStars === 2 || entry.maxStars === 3 ? entry.maxStars : 1,
+          totalHatched: typeof entry.totalHatched === 'number' ? entry.totalHatched : 0,
+        };
+      }
+    }
+  }
+  return merged;
+}
+
+/**
+ * Starter v1.1 cloud state: 100 Gold + starter 1-Star Guppy swimming in tank.
+ */
+export function createStarterGameState(): GameState {
   return {
     gold: 100,
     lastCollectedAt: Date.now(),
     tankCapacity: 10,
     incubator: null,
-    ownedFish: [],
-    fishdex: createInitialFishdex(),
+    ownedFish: [
+      {
+        id: 'starter-guppy',
+        speciesId: 'guppy',
+        stars: 1,
+        inTank: true,
+      },
+    ],
+    fishdex: createInitialFishdex(true),
   };
 }
 
-export function loadGameState(): GameState {
-  const fallback = createInitialGameState();
+/**
+ * Checks whether a legacy v1.0 localStorage save exists and hasn't been dismissed.
+ */
+export function detectLegacyLocalSave(): GameState | null {
   try {
-    const raw = localStorage.getItem(GAME_STATE_KEY);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<GameState>;
-
-    const mergedDex = createInitialFishdex();
-    if (parsed.fishdex && typeof parsed.fishdex === 'object') {
-      for (const species of FISH_SPECIES) {
-        const entry = parsed.fishdex[species.id];
-        if (entry) {
-          mergedDex[species.id] = {
-            discovered: Boolean(entry.discovered),
-            maxStars: (entry.maxStars === 2 || entry.maxStars === 3 ? entry.maxStars : 1),
-            totalHatched: typeof entry.totalHatched === 'number' ? entry.totalHatched : 0,
-          };
-        }
-      }
+    if (localStorage.getItem(MIGRATION_DISMISSED_KEY) === '1') {
+      return null;
     }
+    const raw = localStorage.getItem(LEGACY_GAME_STATE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<GameState>;
+    const ownedFish = Array.isArray(parsed.ownedFish) ? parsed.ownedFish : [];
+    const gold =
+      typeof parsed.gold === 'number' && Number.isFinite(parsed.gold)
+        ? parsed.gold
+        : 100;
+    const incubator = parsed.incubator ?? null;
+
+    // Only prompt if the legacy save actually has progress beyond an untouched blank screen
+    const hasProgress =
+      ownedFish.length > 0 || incubator !== null || Math.round(gold) !== 100;
+    if (!hasProgress) return null;
 
     return {
-      gold: typeof parsed.gold === 'number' && Number.isFinite(parsed.gold) ? parsed.gold : 100,
+      gold,
       lastCollectedAt:
-        typeof parsed.lastCollectedAt === 'number' && Number.isFinite(parsed.lastCollectedAt)
+        typeof parsed.lastCollectedAt === 'number' &&
+        Number.isFinite(parsed.lastCollectedAt)
           ? parsed.lastCollectedAt
           : Date.now(),
       tankCapacity:
         typeof parsed.tankCapacity === 'number' && parsed.tankCapacity > 0
           ? parsed.tankCapacity
           : 10,
-      incubator: parsed.incubator ?? null,
-      ownedFish: Array.isArray(parsed.ownedFish) ? parsed.ownedFish : [],
-      fishdex: mergedDex,
+      incubator,
+      ownedFish,
+      fishdex: normalizeFishdex(parsed.fishdex, false),
     };
   } catch {
-    return fallback;
+    return null;
   }
 }
 
-export function saveGameState(state: GameState): void {
+export function clearLegacyLocalSave(): void {
   try {
-    localStorage.setItem(GAME_STATE_KEY, JSON.stringify(state));
+    localStorage.removeItem(LEGACY_GAME_STATE_KEY);
   } catch {
-    // Ignore storage quota errors
+    // Ignore
+  }
+}
+
+export function dismissLegacyMigration(): void {
+  try {
+    localStorage.setItem(MIGRATION_DISMISSED_KEY, '1');
+  } catch {
+    // Ignore
   }
 }
 
@@ -92,7 +135,6 @@ export function createInitialTimerState(): TimerPersistedState {
     remainingMs: defaultMinutes * 60 * 1000,
     sessionTotalMs: defaultMinutes * 60 * 1000,
     sessionCreditMinutes: defaultMinutes,
-    startedInDevMode: false,
   };
 }
 
@@ -107,7 +149,9 @@ export function loadTimerState(): TimerPersistedState {
         ? parsed.mode
         : 'focus';
     const preset: 15 | 25 | 50 =
-      parsed.presetMinutes === 15 || parsed.presetMinutes === 50 ? parsed.presetMinutes : 25;
+      parsed.presetMinutes === 15 || parsed.presetMinutes === 50
+        ? parsed.presetMinutes
+        : 25;
     const defaultDurationMinutes =
       mode === 'shortBreak' ? 5 : mode === 'longBreak' ? 15 : preset;
     const completedFocusInCycle =
@@ -122,7 +166,9 @@ export function loadTimerState(): TimerPersistedState {
       presetMinutes: preset,
       completedFocusInCycle,
       status:
-        parsed.status === 'running' || parsed.status === 'paused' ? parsed.status : 'idle',
+        parsed.status === 'running' || parsed.status === 'paused'
+          ? parsed.status
+          : 'idle',
       endTime: typeof parsed.endTime === 'number' ? parsed.endTime : null,
       remainingMs:
         typeof parsed.remainingMs === 'number' && parsed.remainingMs >= 0
@@ -133,12 +179,12 @@ export function loadTimerState(): TimerPersistedState {
           ? parsed.sessionTotalMs
           : defaultDurationMinutes * 60 * 1000,
       sessionCreditMinutes:
-        typeof parsed.sessionCreditMinutes === 'number' && parsed.sessionCreditMinutes >= 0
+        typeof parsed.sessionCreditMinutes === 'number' &&
+        parsed.sessionCreditMinutes >= 0
           ? parsed.sessionCreditMinutes
           : mode === 'focus'
           ? preset
           : 0,
-      startedInDevMode: Boolean(parsed.startedInDevMode),
     };
   } catch {
     return fallback;
@@ -156,14 +202,20 @@ export function saveTimerState(state: TimerPersistedState): void {
 export function loadPrefs(): UserPrefs {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
-    if (!raw) return { devFastMode: false, soundEnabled: true };
-    const parsed = JSON.parse(raw) as Partial<UserPrefs>;
+    if (!raw) return { audioMuted: false, audioVolume: 0.45 };
+    const parsed = JSON.parse(raw) as Partial<UserPrefs & { soundEnabled?: boolean }>;
     return {
-      devFastMode: Boolean(parsed.devFastMode),
-      soundEnabled: parsed.soundEnabled !== false,
+      audioMuted:
+        typeof parsed.audioMuted === 'boolean'
+          ? parsed.audioMuted
+          : parsed.soundEnabled === false,
+      audioVolume:
+        typeof parsed.audioVolume === 'number' && Number.isFinite(parsed.audioVolume)
+          ? Math.max(0, Math.min(1, parsed.audioVolume))
+          : 0.45,
     };
   } catch {
-    return { devFastMode: false, soundEnabled: true };
+    return { audioMuted: false, audioVolume: 0.45 };
   }
 }
 
