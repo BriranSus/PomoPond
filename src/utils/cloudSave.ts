@@ -1,6 +1,13 @@
 import { User } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
-import { GameState, IncubatorState, OwnedFish, UserProfile } from '../types';
+import {
+  GameState,
+  IncubatorState,
+  MusicPreferences,
+  OwnedFish,
+  SavedYouTubePlaylist,
+  UserProfile,
+} from '../types';
 import { createStarterGameState, normalizeFishdex } from './storage';
 
 interface GameSaveRow {
@@ -217,6 +224,58 @@ export async function collectOfflineGoldRpc(
     earnedGold: Number.isFinite(earnedGold) ? earnedGold : 0,
     lastCollectedAt,
   };
+}
+
+export const DEFAULT_MUSIC_PREFERENCES: MusicPreferences = {
+  preferredProvider: 'default',
+  masterVolume: 45,
+  fadeDurationMs: 1500,
+  smoothFadeEnabled: true,
+  savedYoutubePlaylists: [],
+};
+
+export function normalizeMusicPreferences(
+  raw: Partial<MusicPreferences> | null | undefined
+): MusicPreferences {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_MUSIC_PREFERENCES };
+  const preferredProvider =
+    raw.preferredProvider === 'youtube' ? 'youtube' : 'default';
+  const masterVolume =
+    typeof raw.masterVolume === 'number' && Number.isFinite(raw.masterVolume)
+      ? Math.max(0, Math.min(100, Math.round(raw.masterVolume)))
+      : DEFAULT_MUSIC_PREFERENCES.masterVolume;
+  const fadeDurationMs =
+    typeof raw.fadeDurationMs === 'number' && Number.isFinite(raw.fadeDurationMs)
+      ? Math.max(500, Math.min(5000, Math.round(raw.fadeDurationMs)))
+      : DEFAULT_MUSIC_PREFERENCES.fadeDurationMs;
+  const smoothFadeEnabled = raw.smoothFadeEnabled !== false;
+  const savedYoutubePlaylists: SavedYouTubePlaylist[] = Array.isArray(
+    raw.savedYoutubePlaylists
+  )
+    ? raw.savedYoutubePlaylists.filter(
+        (item): item is SavedYouTubePlaylist =>
+          Boolean(item && typeof item.id === 'string' && typeof item.url === 'string')
+      )
+    : [];
+
+  return {
+    preferredProvider,
+    masterVolume,
+    fadeDurationMs,
+    smoothFadeEnabled,
+    savedYoutubePlaylists,
+  };
+}
+
+export async function saveMusicPreferencesToCloud(
+  userId: string,
+  musicPreferences: MusicPreferences
+): Promise<boolean> {
+  const { error } = await supabase
+    .from('profiles')
+    .update({ music_preferences: musicPreferences })
+    .eq('id', userId);
+  return !error;
 }
 
 /**

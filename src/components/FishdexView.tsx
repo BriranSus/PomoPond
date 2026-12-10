@@ -102,7 +102,10 @@ export const FishdexView: React.FC<FishdexViewProps> = ({ fishdex }) => {
                               </div>
                               <BookOpen className="w-3.5 h-3.5 text-slate-500 group-hover:text-teal-300 transition-colors shrink-0" />
                             </div>
-                            <div className="flex items-center justify-between mt-1.5 text-xs">
+                            <p className="text-[11px] text-slate-400 mt-1 line-clamp-2 leading-snug">
+                              {species.description}
+                            </p>
+                            <div className="flex items-center justify-between mt-2 text-xs">
                               <span className="text-teal-200/90 tabular-nums">
                                 {species.baseGoldPerHour.toLocaleString()} G/hr
                               </span>
@@ -198,7 +201,7 @@ export const FishdexView: React.FC<FishdexViewProps> = ({ fishdex }) => {
               />
             </div>
 
-            <div className="flex items-center justify-between gap-2 mb-3">
+            <div className="flex items-center justify-between gap-2 mb-1.5">
               <h2 className="text-lg font-semibold text-slate-50">
                 {selectedSpecies.name}
               </h2>
@@ -212,6 +215,10 @@ export const FishdexView: React.FC<FishdexViewProps> = ({ fishdex }) => {
                 </span>
               </span>
             </div>
+
+            <p className="text-xs text-slate-300 leading-relaxed mb-4">
+              {selectedSpecies.description}
+            </p>
 
             {/* Stats row */}
             <div className="grid grid-cols-2 gap-2.5 mb-4">

@@ -107,12 +107,38 @@ export interface HatchResult {
   placedInTank: boolean;
 }
 
+export type MusicProvider = 'default' | 'youtube';
+
+export interface TrackInfo {
+  title: string;
+  source: MusicProvider;
+  durationSec: number;
+  currentTimeSec: number;
+}
+
+export interface SavedYouTubePlaylist {
+  id: string;
+  name: string;
+  url: string;
+  listId?: string;
+  videoId?: string;
+}
+
+export interface MusicPreferences {
+  preferredProvider: MusicProvider;
+  masterVolume: number; // 0-100
+  fadeDurationMs: number; // default 1500
+  smoothFadeEnabled?: boolean;
+  savedYoutubePlaylists: SavedYouTubePlaylist[];
+}
+
 export interface UserProfile {
   id: string;
   display_name: string;
   avatar_url: string | null;
   total_focus_minutes: number;
   total_sessions_completed: number;
+  music_preferences?: MusicPreferences | null;
   created_at: string;
 }
 

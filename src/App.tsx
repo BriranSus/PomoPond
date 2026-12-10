@@ -17,6 +17,7 @@ import { FishManagerView } from './components/FishManagerView';
 import { FriendsView } from './components/FriendsView';
 import { HatchRevealModal } from './components/HatchRevealModal';
 import { MigrationModal } from './components/MigrationModal';
+import { MusicPlayerBar } from './components/MusicPlayerBar';
 import { PomodoroWidget } from './components/PomodoroWidget';
 import { ProfileModal } from './components/ProfileModal';
 import { TitleScreen } from './components/TitleScreen';
@@ -31,21 +32,27 @@ import { isSupabaseConfigured, supabase } from './lib/supabase';
 import {
   GameState,
   HatchResult,
+  MusicPreferences,
+  MusicProvider,
   OwnedFish,
   Rarity,
+  SavedYouTubePlaylist,
   SessionCompletionEvent,
   StarRank,
   UserProfile,
 } from './types';
-import { audioManager } from './utils/audio';
+import { musicEngine, MusicEngineSnapshot } from './audio/MusicEngine';
 import {
   collectOfflineGoldRpc,
+  DEFAULT_MUSIC_PREFERENCES,
   fetchOrCreateGameSave,
   fetchOrCreateProfile,
   fetchServerTimeOffsetMs,
   isFreshStarterCloudSave,
+  normalizeMusicPreferences,
   recordFocusCompletionRpc,
   saveGameStateToCloud,
+  saveMusicPreferencesToCloud,
 } from './utils/cloudSave';
 import { rollEggGacha } from './utils/gacha';
 import {
@@ -108,8 +115,15 @@ export default function App() {
   const [collectingGold, setCollectingGold] = useState(false);
   const [pendingFriendRequests, setPendingFriendRequests] = useState(0);
 
-  // Local device preferences (audio volume/mute)
+  // Local device preferences & unified MusicEngine state
   const [prefs, setPrefs] = useState<UserPrefs>(() => loadPrefs());
+  const [musicPrefs, setMusicPrefs] = useState<MusicPreferences>(() => ({
+    ...DEFAULT_MUSIC_PREFERENCES,
+    masterVolume: Math.round(loadPrefs().audioVolume * 100),
+  }));
+  const [musicSnapshot, setMusicSnapshot] = useState<MusicEngineSnapshot>(() =>
+    musicEngine.getSnapshot()
+  );
   const [activeTab, setActiveTab] = useState<TabId>('aquarium');
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [hatchResult, setHatchResult] = useState<HatchResult | null>(null);
@@ -123,15 +137,27 @@ export default function App() {
   const cloudLoadedRef = useRef<boolean>(cloudLoaded);
   const serverOffsetRef = useRef<number>(serverTimeOffsetMs);
   const saveDebounceRef = useRef<number | null>(null);
+  const musicSaveDebounceRef = useRef<number | null>(null);
+  const musicPrefsRef = useRef<MusicPreferences>(musicPrefs);
 
   stateRef.current = gameState;
   sessionRef.current = session;
   cloudLoadedRef.current = cloudLoaded;
   serverOffsetRef.current = serverTimeOffsetMs;
+  musicPrefsRef.current = musicPrefs;
 
-  // Initialize AudioManager preferences on mount & sync changes
+  // Subscribe to unified MusicEngine snapshots & initialize local audio preferences
   useEffect(() => {
-    audioManager.initPreferences(prefs.audioMuted, prefs.audioVolume);
+    musicEngine.applyPreferences({
+      masterVolume: Math.round(prefs.audioVolume * 100),
+      muted: prefs.audioMuted,
+    });
+    return musicEngine.subscribe(setMusicSnapshot);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Persist local audio fallback preferences
+  useEffect(() => {
     savePrefs(prefs);
   }, [prefs]);
 
@@ -179,6 +205,29 @@ export default function App() {
     }, 650);
   }, []);
 
+  // Persist music_preferences to Supabase profiles (debounced for volume slider, immediate for playlists/source)
+  const persistMusicPrefs = useCallback(
+    (next: MusicPreferences, immediate = false) => {
+      setMusicPrefs(next);
+      musicPrefsRef.current = next;
+      const uid = sessionRef.current?.user.id;
+      if (!uid) return;
+      if (musicSaveDebounceRef.current !== null) {
+        window.clearTimeout(musicSaveDebounceRef.current);
+        musicSaveDebounceRef.current = null;
+      }
+      if (immediate) {
+        void saveMusicPreferencesToCloud(uid, next);
+      } else {
+        musicSaveDebounceRef.current = window.setTimeout(() => {
+          musicSaveDebounceRef.current = null;
+          void saveMusicPreferencesToCloud(uid, next);
+        }, 700);
+      }
+    },
+    []
+  );
+
   // Load user's profile, cloud game save, server clock offset & friend request badge
   const hydrateUserSession = useCallback(async (activeSession: Session) => {
     const user = activeSession.user;
@@ -199,6 +248,21 @@ export default function App() {
     setServerTimeOffsetMs(offsetMs);
     setPendingFriendRequests(incomingReqCountRes.count ?? 0);
     setCloudLoaded(true);
+
+    // Hydrate cloud music preferences into unified MusicEngine
+    const cloudMusic = normalizeMusicPreferences(loadedProfile.music_preferences);
+    setMusicPrefs(cloudMusic);
+    musicPrefsRef.current = cloudMusic;
+    musicEngine.applyPreferences({
+      preferredProvider: cloudMusic.preferredProvider,
+      masterVolume: cloudMusic.masterVolume,
+      fadeDurationMs: cloudMusic.fadeDurationMs,
+      smoothFadeEnabled: cloudMusic.smoothFadeEnabled !== false,
+    });
+    setPrefs((p) => ({
+      ...p,
+      audioVolume: cloudMusic.masterVolume / 100,
+    }));
 
     // Check v1.0 localStorage migration if cloud save is still at fresh starter state
     if (isFreshStarterCloudSave(loadedSave)) {
@@ -239,7 +303,7 @@ export default function App() {
           setPendingFriendRequests(0);
           setShowProfileModal(false);
           setScreenPhase('title');
-          audioManager.stopBgm();
+          void musicEngine.stopAll();
         }
       }
     );
@@ -261,8 +325,8 @@ export default function App() {
 
   const handleClickToStart = useCallback(() => {
     if (screenPhase !== 'title') return;
-    // User gesture unlocks Web Audio SFX + loops /audio/ost.mp3 if available
-    audioManager.unlockAndStart();
+    // User gesture unlocks Web Audio SFX + smoothly fades in active music source
+    void musicEngine.unlockAndStart();
     setScreenPhase('entering');
     window.setTimeout(() => {
       setScreenPhase('playing');
@@ -270,10 +334,90 @@ export default function App() {
   }, [screenPhase]);
 
   const handleSignOut = useCallback(async () => {
-    audioManager.stopBgm();
+    await musicEngine.stopAll();
     setShowProfileModal(false);
     await supabase.auth.signOut();
   }, []);
+
+  const handleMusicVolumeChanged = useCallback(
+    (vol0to100: number) => {
+      musicEngine.setMasterVolume(vol0to100);
+      setPrefs((p) => ({
+        ...p,
+        audioVolume: vol0to100 / 100,
+        audioMuted: vol0to100 <= 0,
+      }));
+      persistMusicPrefs(
+        {
+          ...musicPrefsRef.current,
+          masterVolume: vol0to100,
+        },
+        false
+      );
+    },
+    [persistMusicPrefs]
+  );
+
+  const handleMusicMuteToggled = useCallback(() => {
+    const nextMuted = !musicEngine.getSnapshot().muted;
+    void musicEngine.setMuted(nextMuted);
+    setPrefs((p) => ({ ...p, audioMuted: nextMuted }));
+  }, []);
+
+  const handleMusicProviderChanged = useCallback(
+    (provider: MusicProvider) => {
+      persistMusicPrefs(
+        {
+          ...musicPrefsRef.current,
+          preferredProvider: provider,
+        },
+        true
+      );
+    },
+    [persistMusicPrefs]
+  );
+
+  const handleMusicFadeChanged = useCallback(
+    (enabled: boolean, durationMs: number) => {
+      musicEngine.setSmoothFadeEnabled(enabled);
+      musicEngine.setFadeDurationMs(durationMs);
+      persistMusicPrefs(
+        {
+          ...musicPrefsRef.current,
+          smoothFadeEnabled: enabled,
+          fadeDurationMs: durationMs,
+        },
+        true
+      );
+    },
+    [persistMusicPrefs]
+  );
+
+  const handleSaveYouTubePlaylist = useCallback(
+    (playlist: SavedYouTubePlaylist) => {
+      const next: MusicPreferences = {
+        ...musicPrefsRef.current,
+        savedYoutubePlaylists: [
+          playlist,
+          ...musicPrefsRef.current.savedYoutubePlaylists,
+        ],
+      };
+      persistMusicPrefs(next, true);
+    },
+    [persistMusicPrefs]
+  );
+
+  const handleDeleteYouTubePlaylist = useCallback(
+    (id: string) => {
+      const next: MusicPreferences = {
+        ...musicPrefsRef.current,
+        savedYoutubePlaylists:
+          musicPrefsRef.current.savedYoutubePlaylists.filter((p) => p.id !== id),
+      };
+      persistMusicPrefs(next, true);
+    },
+    [persistMusicPrefs]
+  );
 
   const handleImportLegacySave = useCallback(async () => {
     if (!legacySaveToMigrate || !sessionRef.current) return;
@@ -324,7 +468,7 @@ export default function App() {
             ? 'Your 15m long break is over — ready to start a fresh focus cycle.'
             : 'Your 5m break is over — ready for your next focus session.'
         );
-        audioManager.playCompletionChime();
+        musicEngine.playCompletionChime();
         return;
       }
 
@@ -402,7 +546,7 @@ export default function App() {
       }
 
       sendWindowsNotification('Pomodoro Completed', body);
-      audioManager.playCompletionChime();
+      musicEngine.playCompletionChime();
     },
     [flushCloudSave]
   );
@@ -766,17 +910,11 @@ export default function App() {
             offlineSnapshot={offlineSnapshot}
             collectingGold={collectingGold}
             onCollectGold={handleCollectGold}
-            audioMuted={prefs.audioMuted}
-            audioVolume={prefs.audioVolume}
-            onToggleMute={() =>
-              setPrefs((p) => ({ ...p, audioMuted: !p.audioMuted }))
-            }
-            onChangeVolume={(vol) =>
-              setPrefs((p) => ({
-                ...p,
-                audioVolume: vol,
-                audioMuted: vol <= 0,
-              }))
+            audioMuted={musicSnapshot.muted}
+            audioVolume={musicSnapshot.masterVolume / 100}
+            onToggleMute={handleMusicMuteToggled}
+            onChangeVolume={(vol0to1) =>
+              handleMusicVolumeChanged(Math.round(vol0to1 * 100))
             }
             notificationPermission={notificationPermission}
             onRequestNotifications={handleRequestNotifications}
@@ -967,6 +1105,18 @@ export default function App() {
               );
             })}
           </nav>
+
+          {/* Collapsible Unified Music Player Bar & Source Drawer */}
+          <MusicPlayerBar
+            snapshot={musicSnapshot}
+            savedPlaylists={musicPrefs.savedYoutubePlaylists}
+            onSavePlaylist={handleSaveYouTubePlaylist}
+            onDeletePlaylist={handleDeleteYouTubePlaylist}
+            onProviderChanged={handleMusicProviderChanged}
+            onVolumeChanged={handleMusicVolumeChanged}
+            onMuteToggled={handleMusicMuteToggled}
+            onFadeSettingsChanged={handleMusicFadeChanged}
+          />
 
           {/* Specimen Hatch Reveal Modal */}
           <HatchRevealModal

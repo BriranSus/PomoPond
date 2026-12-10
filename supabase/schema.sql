@@ -10,8 +10,13 @@ create table if not exists public.profiles (
   avatar_url text,
   total_focus_minutes integer not null default 0,
   total_sessions_completed integer not null default 0,
+  music_preferences jsonb not null default '{"preferredProvider":"default","masterVolume":45,"fadeDurationMs":1500,"smoothFadeEnabled":true,"savedYoutubePlaylists":[]}'::jsonb,
   created_at timestamptz not null default now()
 );
+
+-- Idempotent migration for existing v1.1 databases
+alter table public.profiles
+  add column if not exists music_preferences jsonb not null default '{"preferredProvider":"default","masterVolume":45,"fadeDurationMs":1500,"smoothFadeEnabled":true,"savedYoutubePlaylists":[]}'::jsonb;
 
 -- 2. GAME SAVES TABLE
 create table if not exists public.game_saves (
