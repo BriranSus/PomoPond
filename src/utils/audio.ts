@@ -5,11 +5,14 @@
  * - Loops background OST from `${BASE_URL}audio/ost.mp3` when present (handles missing file gracefully)
  */
 
+const LORELEI_CHANCE = 0.1;
+
 class AudioManager {
   private audioCtx: AudioContext | null = null;
   private bgm: HTMLAudioElement | null = null;
-  private ostChecked = false;
+  private tracksChecked = false;
   private ostAvailable = false;
+  private loreleiAvailable = false;
   private started = false;
   private muted = false;
   private volume = 0.45;
@@ -20,9 +23,34 @@ class AudioManager {
     this.volume = 0.45;
   }
 
-  private getOstUrl(): string {
+  private getTrackUrl(filename: string): string {
     const base = import.meta.env.BASE_URL || '/';
-    return `${base}audio/ost.mp3`;
+    return `${base}audio/${filename}`;
+  }
+
+  private async checkTrackAvailable(url: string): Promise<boolean> {
+    try {
+      const res = await fetch(url, { method: 'HEAD' });
+      const ct = res.headers.get('content-type') || '';
+      return (
+        res.ok &&
+        !ct.includes('text/html') &&
+        (ct.includes('audio') || ct.includes('octet-stream') || ct === '')
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private pickNextTrackUrl(): string | null {
+    if (this.loreleiAvailable && this.ostAvailable) {
+      return Math.random() < LORELEI_CHANCE
+        ? this.getTrackUrl('lorelei.mp3')
+        : this.getTrackUrl('ost.mp3');
+    }
+    if (this.ostAvailable) return this.getTrackUrl('ost.mp3');
+    if (this.loreleiAvailable) return this.getTrackUrl('lorelei.mp3');
+    return null;
   }
 
   private ensureContext(): AudioContext | null {
@@ -102,7 +130,7 @@ class AudioManager {
     this.bgm.volume = this.muted ? 0 : this.volume;
     this.bgm.muted = this.muted;
 
-    if (this.started && this.ostAvailable) {
+    if (this.started && (this.ostAvailable || this.loreleiAvailable)) {
       if (this.muted || this.volume <= 0) {
         if (!this.bgm.paused) {
           this.bgm.pause();
@@ -127,34 +155,43 @@ class AudioManager {
 
   private async startOstIfAvailable(): Promise<void> {
     if (typeof window === 'undefined') return;
-    const url = this.getOstUrl();
 
-    if (!this.ostChecked) {
-      this.ostChecked = true;
-      try {
-        const res = await fetch(url, { method: 'HEAD' });
-        const ct = res.headers.get('content-type') || '';
-        this.ostAvailable =
-          res.ok &&
-          !ct.includes('text/html') &&
-          (ct.includes('audio') ||
-            ct.includes('octet-stream') ||
-            ct === '');
-      } catch {
-        this.ostAvailable = false;
-      }
+    if (!this.tracksChecked) {
+      this.tracksChecked = true;
+      const [ostOk, loreleiOk] = await Promise.all([
+        this.checkTrackAvailable(this.getTrackUrl('ost.mp3')),
+        this.checkTrackAvailable(this.getTrackUrl('lorelei.mp3')),
+      ]);
+      this.ostAvailable = ostOk;
+      this.loreleiAvailable = loreleiOk;
     }
 
-    if (!this.ostAvailable) return;
+    const initialUrl = this.pickNextTrackUrl();
+    if (!initialUrl) return;
 
     if (!this.bgm) {
-      const audio = new Audio(url);
-      audio.loop = true;
+      const audio = new Audio(initialUrl);
+      audio.loop = false;
       audio.preload = 'auto';
       audio.addEventListener('error', () => {
-        this.ostAvailable = false;
+        if (audio.src.includes('lorelei.mp3')) {
+          this.loreleiAvailable = false;
+        } else {
+          this.ostAvailable = false;
+        }
+      });
+      audio.addEventListener('ended', () => {
+        if (!this.started || this.muted || this.volume <= 0) return;
+        const nextUrl = this.pickNextTrackUrl();
+        if (!nextUrl) return;
+        audio.src = nextUrl;
+        audio.currentTime = 0;
+        this.fadeInBgm();
+        audio.play().catch(() => {});
       });
       this.bgm = audio;
+    } else if (this.bgm.paused && this.bgm.currentTime === 0) {
+      this.bgm.src = initialUrl;
     }
 
     // Starts playback (with a gentle volume fade-in) when not muted
