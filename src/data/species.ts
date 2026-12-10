@@ -48,7 +48,7 @@ export const FISH_SPECIES: FishSpecies[] = [
     rarity: 'common',
     subRarity: 'rare-in-tier',
     baseGoldPerHour: 22,
-    description: 'People in Indonesia call this the broombroom fish lmao',
+    description: 'People in Indonesia call this the broombroom fish lmaoo',
     story:
       'Corydoras likes tidying pebbles or food with its whiskers. It is never in hurry for anything, always calm and waiting for the perfect opportunity to feast. It is sometimes a good reminder for us to take our time for some things and whether you are rushing or not, all will lead to the same end goal.',
     colors: {
@@ -276,7 +276,7 @@ export const FISH_SPECIES: FishSpecies[] = [
     rarity: 'legendary',
     subRarity: 'variant',
     baseGoldPerHour: 4200,
-    description: 'Wtf',
+    description: `Wtf, isn't this the fish from a particular game?`,
     story:
       `Holy fuck that's a big ass fih.`,
     colors: {
