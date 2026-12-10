@@ -1,8 +1,6 @@
 import { FISH_SPECIES } from '../data/species';
 import { FishdexEntry, GameState, TimerPersistedState } from '../types';
 
-export const LEGACY_GAME_STATE_KEY = 'pomopond_game_state_v1';
-export const MIGRATION_DISMISSED_KEY = 'pomopond_migration_dismissed_v1';
 export const TIMER_STATE_KEY = 'pomopond_timer_state_v1';
 export const PREFS_KEY = 'pomopond_prefs_v1';
 
@@ -45,7 +43,7 @@ export function normalizeFishdex(
 }
 
 /**
- * Starter v1.1 cloud state: 100 Gold + starter 1-Star Guppy swimming in tank.
+ * Starter cloud state (mirrors the game_saves column defaults): 100 Gold + starter 1-Star Guppy swimming in tank.
  */
 export function createStarterGameState(): GameState {
   return {
@@ -63,65 +61,6 @@ export function createStarterGameState(): GameState {
     ],
     fishdex: createInitialFishdex(true),
   };
-}
-
-/**
- * Checks whether a legacy v1.0 localStorage save exists and hasn't been dismissed.
- */
-export function detectLegacyLocalSave(): GameState | null {
-  try {
-    if (localStorage.getItem(MIGRATION_DISMISSED_KEY) === '1') {
-      return null;
-    }
-    const raw = localStorage.getItem(LEGACY_GAME_STATE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<GameState>;
-    const ownedFish = Array.isArray(parsed.ownedFish) ? parsed.ownedFish : [];
-    const gold =
-      typeof parsed.gold === 'number' && Number.isFinite(parsed.gold)
-        ? parsed.gold
-        : 100;
-    const incubator = parsed.incubator ?? null;
-
-    // Only prompt if the legacy save actually has progress beyond an untouched blank screen
-    const hasProgress =
-      ownedFish.length > 0 || incubator !== null || Math.round(gold) !== 100;
-    if (!hasProgress) return null;
-
-    return {
-      gold,
-      lastCollectedAt:
-        typeof parsed.lastCollectedAt === 'number' &&
-        Number.isFinite(parsed.lastCollectedAt)
-          ? parsed.lastCollectedAt
-          : Date.now(),
-      tankCapacity:
-        typeof parsed.tankCapacity === 'number' && parsed.tankCapacity > 0
-          ? parsed.tankCapacity
-          : 10,
-      incubator,
-      ownedFish,
-      fishdex: normalizeFishdex(parsed.fishdex, false),
-    };
-  } catch {
-    return null;
-  }
-}
-
-export function clearLegacyLocalSave(): void {
-  try {
-    localStorage.removeItem(LEGACY_GAME_STATE_KEY);
-  } catch {
-    // Ignore
-  }
-}
-
-export function dismissLegacyMigration(): void {
-  try {
-    localStorage.setItem(MIGRATION_DISMISSED_KEY, '1');
-  } catch {
-    // Ignore
-  }
 }
 
 export function createInitialTimerState(): TimerPersistedState {

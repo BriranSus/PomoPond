@@ -1,5 +1,5 @@
 import React from 'react';
-import { Clock, Coins, Egg, Info, Sparkles } from 'lucide-react';
+import { Clock, Coins, Egg, Info } from 'lucide-react';
 import { EGG_TIERS } from '../data/eggs';
 import { IncubatorState, Rarity, RARITY_META, RARITY_ORDER } from '../types';
 
@@ -45,7 +45,7 @@ export const EggShopView: React.FC<EggShopViewProps> = ({
             >
               {eggReady ? (
                 <>
-                  <Sparkles className="w-3.5 h-3.5" />
+                  <Egg className="w-3.5 h-3.5" />
                   Egg Ready — Return to Hatch
                 </>
               ) : (

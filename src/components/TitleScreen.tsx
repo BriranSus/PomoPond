@@ -1,5 +1,5 @@
-import React from 'react';
-import { AlertCircle, LogIn, LogOut, Sparkles, UserPlus } from 'lucide-react';
+import React, { useEffect } from 'react';
+import { AlertCircle, LogIn, LogOut, UserPlus } from 'lucide-react';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { UserProfile } from '../types';
 import { AuthModalMode } from './AuthModal';
@@ -29,13 +29,33 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     profile?.display_name ||
     (fallbackEmail ? fallbackEmail.split('@')[0] : 'Angler');
 
+  // Game-style intro: once signed in, any click (or Enter / Space) on the screen starts.
+  const canStart = isAuthenticated && !authLoading && !isExiting;
+
+  useEffect(() => {
+    if (!canStart) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const target = e.target as HTMLElement | null;
+      // Let focused buttons/links (e.g. Sign Out) handle their own keys
+      if (target && target.closest('button, a, input, textarea, select')) return;
+      e.preventDefault();
+      onClickToStart();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [canStart, onClickToStart]);
+
   return (
     <div
+      onClick={canStart ? onClickToStart : undefined}
+      aria-label={canStart ? 'Click anywhere to start' : undefined}
       className={`fixed inset-0 z-30 flex items-center justify-center p-6 transition-all duration-[800ms] ease-out ${
         isExiting
           ? 'opacity-0 scale-105 pointer-events-none'
           : 'opacity-100 scale-100'
-      }`}
+      } ${canStart ? 'cursor-pointer select-none' : ''}`}
     >
       {/* Soft radial vignette to keep focus calm and legible */}
       <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#061117]/55 via-[#07151d]/40 to-[#050d12]/75" />
@@ -100,29 +120,20 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 </span>
               </div>
 
-              {/* Pulsing Click to Start button */}
               <div>
                 <button
                   type="button"
-                  onClick={onClickToStart}
-                  className="group relative w-full py-3.5 px-6 rounded-2xl bg-teal-500/20 hover:bg-teal-500/30 border border-teal-400/40 text-sm font-medium text-teal-50 shadow-lg shadow-teal-950/50 transition-all cursor-pointer"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSignOut();
+                  }}
+                  onKeyDown={(e) => e.stopPropagation()}
+                  className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
                 >
-                  <span className="absolute inset-0 rounded-2xl border border-teal-300/35 animate-ping opacity-20 pointer-events-none" />
-                  <span className="relative flex items-center justify-center gap-2">
-                    <Sparkles className="w-4 h-4 text-teal-300 group-hover:scale-110 transition-transform" />
-                    Click to Start
-                  </span>
+                  <LogOut className="w-3 h-3" />
+                  Sign Out
                 </button>
               </div>
-
-              <button
-                type="button"
-                onClick={onSignOut}
-                className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
-              >
-                <LogOut className="w-3 h-3" />
-                Sign Out
-              </button>
             </div>
           ) : (
             <div className="space-y-2.5">
@@ -148,10 +159,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         </div>
 
         <div className="mt-6 space-y-1.5 text-[10px] text-slate-500">
-          <div>v1.1 · Cloud Saves, Server-Synced Idle Gold &amp; Ambient Audio</div>
+          <div>v1.2.1 · Cloud Saves, YouTube Playlists &amp; Ambient Audio</div>
           <div className="flex items-center justify-center gap-3 text-slate-400">
             <a
               href={`${import.meta.env.BASE_URL}privacy.html`}
+              onClick={(e) => e.stopPropagation()}
               className="hover:text-teal-300 underline-offset-2 hover:underline transition-colors"
             >
               Privacy Policy
@@ -159,6 +171,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             <span className="text-slate-600">·</span>
             <a
               href={`${import.meta.env.BASE_URL}terms.html`}
+              onClick={(e) => e.stopPropagation()}
               className="hover:text-teal-300 underline-offset-2 hover:underline transition-colors"
             >
               Terms of Service
@@ -166,6 +179,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Floating "Click anywhere to start" prompt (game title screen style) */}
+      {canStart && (
+        <div className="pointer-events-none absolute bottom-[12vh] left-0 right-0 z-10 flex justify-center">
+          <span className="text-sm sm:text-base font-medium tracking-[0.25em] uppercase text-teal-100/90 drop-shadow-[0_0_12px_rgba(45,212,191,0.45)] animate-pulse">
+            Click anywhere to start
+          </span>
+        </div>
+      )}
     </div>
   );
 };

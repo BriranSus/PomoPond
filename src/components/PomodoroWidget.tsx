@@ -8,7 +8,6 @@ import {
   RotateCcw,
   ShoppingBag,
   SkipForward,
-  Sparkles,
 } from 'lucide-react';
 import { EGG_BY_TIER } from '../data/eggs';
 import { SESSIONS_PER_LONG_BREAK } from '../hooks/useBackgroundPomodoro';
@@ -385,7 +384,7 @@ export const PomodoroWidget: React.FC<PomodoroWidgetProps> = ({
                   onClick={onHatch}
                   className="shrink-0 flex items-center gap-1 px-3 py-1.5 rounded-lg bg-teal-400/20 hover:bg-teal-400/30 border border-teal-300/40 text-xs font-medium text-teal-100 transition-colors cursor-pointer"
                 >
-                  <Sparkles className="w-3.5 h-3.5" />
+                  <Egg className="w-3.5 h-3.5" />
                   Hatch
                 </button>
               )}

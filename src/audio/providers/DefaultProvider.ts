@@ -1,4 +1,4 @@
-import { AudioProviderAdapter, TrackInfo } from '../types';
+import { AdvanceAction, AudioProviderAdapter, LoopMode, QueueInfo, TrackInfo } from '../types';
 
 const LORELEI_CHANCE = 0.1;
 
@@ -11,6 +11,7 @@ export class DefaultProvider implements AudioProviderAdapter {
   private loreleiAvailable = false;
   private currentTrackFile: 'ost.mp3' | 'lorelei.mp3' = 'ost.mp3';
   private volume = 45; // 0-100
+  private loopMode: LoopMode = 'playlist';
   private endedListeners = new Set<() => void>();
   private stateListeners = new Set<() => void>();
 
@@ -114,10 +115,54 @@ export class DefaultProvider implements AudioProviderAdapter {
     this.emitState();
   }
 
-  public async next(): Promise<void> {
+  public setLoopMode(mode: LoopMode): void {
+    this.loopMode = mode;
+  }
+
+  /** The OST already rotates randomly, so shuffle is not applicable. */
+  public setShuffle(_on: boolean): void {
+    // no-op
+  }
+
+  public supportsShuffle(): boolean {
+    return false;
+  }
+
+  public getQueueInfo(): QueueInfo {
+    return { sourceId: null, position: -1, length: 0, currentKey: null };
+  }
+
+  public peekAutoAdvance(): AdvanceAction {
+    if (this.loopMode === 'one') return 'replay';
+    if (this.loopMode === 'off') return 'stop';
+    return 'next';
+  }
+
+  private async restartCurrent(): Promise<void> {
+    if (!this.audio) return;
+    this.audio.currentTime = 0;
+    this.audio.volume = Math.max(0, Math.min(1, this.volume / 100));
+    try {
+      await this.audio.play();
+    } catch {
+      // Ignore play interruption
+    }
+    this.emitState();
+  }
+
+  public async next(auto: boolean): Promise<boolean> {
+    if (auto) {
+      const action = this.peekAutoAdvance();
+      if (action === 'stop') return false;
+      if (action === 'replay' && this.audio) {
+        await this.restartCurrent();
+        return true;
+      }
+    }
+
     await this.ensureTracksChecked();
     const picked = this.rollTrackFile();
-    if (!picked) return;
+    if (!picked) return false;
     this.currentTrackFile = picked;
 
     const el = this.ensureAudioElement(picked);
@@ -133,23 +178,16 @@ export class DefaultProvider implements AudioProviderAdapter {
       // Ignore play interruption
     }
     this.emitState();
+    return true;
   }
 
   public async previous(): Promise<void> {
-    // Restart current track if past 3 seconds, otherwise roll fresh track
-    if (this.audio && this.audio.currentTime > 3) {
-      this.audio.currentTime = 0;
-      if (this.audio.paused) {
-        try {
-          await this.audio.play();
-        } catch {
-          // Ignore
-        }
-      }
-      this.emitState();
+    // Restart current track if past 3 seconds (or when looping one), otherwise roll a fresh track
+    if (this.audio && (this.audio.currentTime > 3 || this.loopMode === 'one')) {
+      await this.restartCurrent();
       return;
     }
-    await this.next();
+    await this.next(false);
   }
 
   public getVolume(): number {
@@ -167,10 +205,6 @@ export class DefaultProvider implements AudioProviderAdapter {
     return Boolean(this.audio && !this.audio.paused && !this.audio.ended);
   }
 
-  public hasPlaylist(): boolean {
-    return true;
-  }
-
   public getTrackInfo(): TrackInfo {
     const durationSec =
       this.audio && Number.isFinite(this.audio.duration) ? this.audio.duration : 0;
@@ -178,16 +212,14 @@ export class DefaultProvider implements AudioProviderAdapter {
       this.audio && Number.isFinite(this.audio.currentTime)
         ? this.audio.currentTime
         : 0;
-    const title =
-      this.currentTrackFile === 'lorelei.mp3'
-        ? 'Lorelei (Rare Track)'
-        : 'PomoPond OST';
+    const title = this.currentTrackFile === 'lorelei.mp3' ? 'Lorelei' : 'PomoPond OST';
 
     return {
       title,
       source: 'default',
       durationSec,
       currentTimeSec,
+      artist: 'PomoPond Original Soundtrack',
     };
   }
 

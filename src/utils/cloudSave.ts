@@ -1,14 +1,23 @@
 import { User } from '@supabase/supabase-js';
+import { normalizeMusicPreferences } from '../audio/musicPreferences';
 import { supabase } from '../lib/supabase';
 import {
   GameState,
   IncubatorState,
   MusicPreferences,
   OwnedFish,
-  SavedYouTubePlaylist,
+  Rarity,
   UserProfile,
 } from '../types';
 import { createStarterGameState, normalizeFishdex } from './storage';
+
+/**
+ * Supabase data layer.
+ *
+ * Game saves are server-authoritative (v1.2.1): the client can read its save but every
+ * mutation goes through a PostgreSQL RPC defined in supabase/schema.sql, which validates
+ * the action and returns the updated save row.
+ */
 
 interface GameSaveRow {
   user_id: string;
@@ -18,10 +27,10 @@ interface GameSaveRow {
   incubator: IncubatorState | null;
   owned_fish: OwnedFish[];
   fishdex: Record<string, { discovered?: boolean; maxStars?: number; totalHatched?: number }>;
-  updated_at: string;
+  updated_at?: string;
 }
 
-function rowToGameState(row: GameSaveRow): GameState {
+export function rowToGameState(row: GameSaveRow): GameState {
   const goldNum = typeof row.gold === 'string' ? parseFloat(row.gold) : Number(row.gold);
   const parsedLastCollected = Date.parse(row.last_collected_at);
   return {
@@ -42,130 +51,145 @@ function rowToGameState(row: GameSaveRow): GameState {
   };
 }
 
-/**
- * Checks if a cloud game_saves state is still at the untouched fresh starter state
- * (100 Gold, empty incubator, and only the single starter 1-Star Guppy).
- */
-export function isFreshStarterCloudSave(state: GameState): boolean {
-  if (state.incubator !== null) return false;
-  if (state.gold > 110) return false;
-  if (state.ownedFish.length > 1) return false;
-  if (state.ownedFish.length === 1) {
-    const only = state.ownedFish[0];
-    if (only.id !== 'starter-guppy' || only.speciesId !== 'guppy' || only.stars !== 1) {
-      return false;
-    }
+// --- Error handling ------------------------------------------------------------
+
+export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: string };
+
+const SERVER_MESSAGES: Array<[string, string]> = [
+  ['Not enough gold', 'Not enough gold for that egg yet.'],
+  ['Incubator is already occupied', 'Your incubator already has an egg.'],
+  ['Egg is not ready', 'That egg still needs more focus time.'],
+  ['No egg in the incubator', 'There is no egg to hatch.'],
+  ['Tank is full', 'Your tank is full. Move a fish out first.'],
+  ['three matching', 'You need three matching fish to merge.'],
+  ['Fish not found', 'That fish is no longer in your collection.'],
+  ['Not authenticated', 'Your session expired. Please sign in again.'],
+];
+
+function friendlyError(raw: unknown): string {
+  const message =
+    raw && typeof raw === 'object' && 'message' in raw
+      ? String((raw as { message: unknown }).message)
+      : '';
+  for (const [needle, friendly] of SERVER_MESSAGES) {
+    if (message.includes(needle)) return friendly;
   }
-  const discoveredIds = Object.entries(state.fishdex)
-    .filter(([, entry]) => entry.discovered)
-    .map(([id]) => id);
-  if (discoveredIds.length > 1) return false;
-  if (discoveredIds.length === 1 && discoveredIds[0] !== 'guppy') return false;
-  return true;
+  if (/fetch|network|Failed to fetch/i.test(message)) {
+    return 'Could not reach the server. Check your connection and try again.';
+  }
+  if (message.includes('Could not find the function')) {
+    return 'The server is out of date. Run the latest supabase/schema.sql.';
+  }
+  return message || 'Something went wrong. Please try again.';
 }
 
-export async function fetchOrCreateProfile(user: User): Promise<UserProfile> {
-  const { data, error } = await supabase
-    .from('profiles')
-    .select('*')
-    .eq('id', user.id)
-    .maybeSingle();
-
-  if (data && !error) {
-    return data as UserProfile;
+async function callRpc<T>(fn: string, args?: Record<string, unknown>): Promise<ApiResult<T>> {
+  try {
+    const { data, error } = await supabase.rpc(fn, args);
+    if (error) return { ok: false, error: friendlyError(error) };
+    return { ok: true, data: data as T };
+  } catch (err) {
+    return { ok: false, error: friendlyError(err) };
   }
+}
 
+// --- Account rows ----------------------------------------------------------------
+
+async function ensureUserRows(): Promise<void> {
+  await callRpc<null>('ensure_user_rows');
+}
+
+function fallbackProfile(user: User): UserProfile {
   const meta = user.user_metadata || {};
-  const fallbackName =
+  const name =
     (typeof meta.full_name === 'string' && meta.full_name.trim()) ||
     (typeof meta.name === 'string' && meta.name.trim()) ||
     (user.email ? user.email.split('@')[0] : 'Angler');
-  const fallbackAvatar =
+  const avatar =
     (typeof meta.avatar_url === 'string' && meta.avatar_url.trim()) ||
     (typeof meta.picture === 'string' && meta.picture.trim()) ||
     null;
+  return {
+    id: user.id,
+    display_name: name,
+    avatar_url: avatar,
+    total_focus_minutes: 0,
+    total_sessions_completed: 0,
+    created_at: new Date().toISOString(),
+  };
+}
 
-  const { data: inserted, error: insertError } = await supabase
-    .from('profiles')
-    .upsert(
-      {
-        id: user.id,
-        display_name: fallbackName,
-        avatar_url: fallbackAvatar,
-      },
-      { onConflict: 'id' }
-    )
-    .select('*')
-    .single();
+export async function fetchOrCreateProfile(user: User): Promise<UserProfile> {
+  const select = () =>
+    supabase.from('profiles').select('*').eq('id', user.id).maybeSingle();
 
-  if (insertError || !inserted) {
-    return {
-      id: user.id,
-      display_name: fallbackName,
-      avatar_url: fallbackAvatar,
-      total_focus_minutes: 0,
-      total_sessions_completed: 0,
-      created_at: new Date().toISOString(),
-    };
+  let { data } = await select();
+  if (!data) {
+    await ensureUserRows();
+    ({ data } = await select());
   }
-
-  return inserted as UserProfile;
+  return (data as UserProfile | null) ?? fallbackProfile(user);
 }
 
 export async function fetchOrCreateGameSave(userId: string): Promise<GameState> {
-  const { data, error } = await supabase
-    .from('game_saves')
-    .select('*')
-    .eq('user_id', userId)
-    .maybeSingle();
+  const select = () =>
+    supabase.from('game_saves').select('*').eq('user_id', userId).maybeSingle();
 
-  if (data && !error) {
-    return rowToGameState(data as GameSaveRow);
+  let { data } = await select();
+  if (!data) {
+    await ensureUserRows();
+    ({ data } = await select());
   }
+  return data ? rowToGameState(data as GameSaveRow) : createStarterGameState();
+}
 
-  const starter = createStarterGameState();
-  const { data: inserted, error: insertError } = await supabase
-    .from('game_saves')
-    .upsert(
+// --- Music preferences (private user_settings table) ----------------------------
+
+/**
+ * Loads the user's music library. Returns `null` when the read FAILED (network, auth, 5xx),
+ * which callers must not confuse with "no library yet" — treating a failed read as empty and
+ * saving afterwards would wipe the user's cloud playlists.
+ */
+export async function fetchMusicPreferences(userId: string): Promise<MusicPreferences | null> {
+  try {
+    const { data, error } = await supabase
+      .from('user_settings')
+      .select('music_preferences')
+      .eq('user_id', userId)
+      .maybeSingle();
+    if (error) {
+      console.warn('[PomoPond] Failed to load music preferences:', error.message);
+      return null;
+    }
+    return normalizeMusicPreferences(
+      (data as { music_preferences?: unknown } | null)?.music_preferences
+    );
+  } catch (err) {
+    console.warn('[PomoPond] Failed to load music preferences:', err);
+    return null;
+  }
+}
+
+export async function saveMusicPreferencesToCloud(
+  userId: string,
+  musicPreferences: MusicPreferences
+): Promise<boolean> {
+  try {
+    const { error } = await supabase.from('user_settings').upsert(
       {
         user_id: userId,
-        gold: starter.gold,
-        last_collected_at: new Date(starter.lastCollectedAt).toISOString(),
-        tank_capacity: starter.tankCapacity,
-        incubator: starter.incubator,
-        owned_fish: starter.ownedFish,
-        fishdex: starter.fishdex,
+        music_preferences: musicPreferences,
+        updated_at: new Date().toISOString(),
       },
       { onConflict: 'user_id' }
-    )
-    .select('*')
-    .single();
-
-  if (insertError || !inserted) {
-    return starter;
+    );
+    return !error;
+  } catch {
+    return false;
   }
-  return rowToGameState(inserted as GameSaveRow);
 }
 
-export async function saveGameStateToCloud(
-  userId: string,
-  state: GameState
-): Promise<boolean> {
-  const { error } = await supabase.from('game_saves').upsert(
-    {
-      user_id: userId,
-      gold: state.gold,
-      last_collected_at: new Date(state.lastCollectedAt).toISOString(),
-      tank_capacity: state.tankCapacity,
-      incubator: state.incubator,
-      owned_fish: state.ownedFish,
-      fishdex: state.fishdex,
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: 'user_id' }
-  );
-  return !error;
-}
+// --- Server time -------------------------------------------------------------------
 
 /**
  * Fetches PostgreSQL NOW() via RPC and returns (serverMs - localMs) offset
@@ -186,131 +210,138 @@ export async function fetchServerTimeOffsetMs(): Promise<number> {
   }
 }
 
+// --- Economy RPCs ----------------------------------------------------------------------
+
 export interface CollectOfflineGoldResult {
   gold: number;
   earnedGold: number;
   lastCollectedAt: number;
 }
 
-/**
- * Calls server-side PostgreSQL RPC `collect_offline_gold(hourly_rate)` so elapsed time
- * and the strict 8-hour cap (28,800s) are calculated with PostgreSQL NOW().
- */
-export async function collectOfflineGoldRpc(
-  hourlyRate: number
-): Promise<CollectOfflineGoldResult | null> {
-  const { data, error } = await supabase.rpc('collect_offline_gold', {
-    hourly_rate: hourlyRate,
-  });
+interface CollectRow {
+  gold: number | string;
+  earned_gold: number | string;
+  last_collected_at: string;
+}
 
-  if (error || !data) return null;
-
-  const row = Array.isArray(data) ? data[0] : data;
-  if (!row) return null;
-
-  const gold = typeof row.gold === 'string' ? parseFloat(row.gold) : Number(row.gold);
-  const earnedGold =
-    typeof row.earned_gold === 'string'
-      ? parseFloat(row.earned_gold)
-      : Number(row.earned_gold);
+/** Banks idle gold; the hourly rate and 8-hour cap are computed on the server. */
+export async function collectOfflineGoldRpc(): Promise<ApiResult<CollectOfflineGoldResult>> {
+  const res = await callRpc<CollectRow[] | CollectRow>('collect_offline_gold');
+  if (!res.ok) return res;
+  const row = Array.isArray(res.data) ? res.data[0] : res.data;
+  if (!row) return { ok: false, error: 'Unexpected server response.' };
+  const gold = Number(row.gold);
+  const earnedGold = Number(row.earned_gold);
   const lastCollectedAt = Date.parse(row.last_collected_at);
-
   if (!Number.isFinite(gold) || !Number.isFinite(lastCollectedAt)) {
-    return null;
+    return { ok: false, error: 'Unexpected server response.' };
   }
-
   return {
-    gold,
-    earnedGold: Number.isFinite(earnedGold) ? earnedGold : 0,
-    lastCollectedAt,
+    ok: true,
+    data: {
+      gold,
+      earnedGold: Number.isFinite(earnedGold) ? earnedGold : 0,
+      lastCollectedAt,
+    },
   };
 }
 
-export const DEFAULT_MUSIC_PREFERENCES: MusicPreferences = {
-  preferredProvider: 'default',
-  masterVolume: 45,
-  fadeDurationMs: 1500,
-  smoothFadeEnabled: true,
-  savedYoutubePlaylists: [],
-};
-
-export function normalizeMusicPreferences(
-  raw: Partial<MusicPreferences> | null | undefined
-): MusicPreferences {
-  if (!raw || typeof raw !== 'object') return { ...DEFAULT_MUSIC_PREFERENCES };
-  const preferredProvider =
-    raw.preferredProvider === 'youtube' ? 'youtube' : 'default';
-  const masterVolume =
-    typeof raw.masterVolume === 'number' && Number.isFinite(raw.masterVolume)
-      ? Math.max(0, Math.min(100, Math.round(raw.masterVolume)))
-      : DEFAULT_MUSIC_PREFERENCES.masterVolume;
-  const fadeDurationMs =
-    typeof raw.fadeDurationMs === 'number' && Number.isFinite(raw.fadeDurationMs)
-      ? Math.max(500, Math.min(5000, Math.round(raw.fadeDurationMs)))
-      : DEFAULT_MUSIC_PREFERENCES.fadeDurationMs;
-  const smoothFadeEnabled = raw.smoothFadeEnabled !== false;
-  const savedYoutubePlaylists: SavedYouTubePlaylist[] = Array.isArray(
-    raw.savedYoutubePlaylists
-  )
-    ? raw.savedYoutubePlaylists.filter(
-        (item): item is SavedYouTubePlaylist =>
-          Boolean(item && typeof item.id === 'string' && typeof item.url === 'string')
-      )
-    : [];
-
-  return {
-    preferredProvider,
-    masterVolume,
-    fadeDurationMs,
-    smoothFadeEnabled,
-    savedYoutubePlaylists,
-  };
+interface SaveEnvelope {
+  save: GameSaveRow;
 }
 
-export async function saveMusicPreferencesToCloud(
-  userId: string,
-  musicPreferences: MusicPreferences
-): Promise<boolean> {
-  const { error } = await supabase
-    .from('profiles')
-    .update({ music_preferences: musicPreferences })
-    .eq('id', userId);
-  return !error;
+async function callSaveRpc<E extends SaveEnvelope>(
+  fn: string,
+  args?: Record<string, unknown>
+): Promise<ApiResult<E & { state: GameState }>> {
+  const res = await callRpc<E>(fn, args);
+  if (!res.ok) return res;
+  if (!res.data || !res.data.save) {
+    return { ok: false, error: 'Unexpected server response.' };
+  }
+  return { ok: true, data: { ...res.data, state: rowToGameState(res.data.save) } };
 }
 
-/**
- * Atomically increments profiles.total_focus_minutes & total_sessions_completed in Supabase.
- */
-export async function recordFocusCompletionRpc(
-  userId: string,
-  sessionMinutes: number
-): Promise<UserProfile | null> {
-  const { data, error } = await supabase.rpc('record_focus_completion', {
-    session_minutes: sessionMinutes,
+export function buyEggRpc(tier: Rarity) {
+  return callSaveRpc<SaveEnvelope>('buy_egg', { p_tier: tier });
+}
+
+export interface HatchEnvelope extends SaveEnvelope {
+  fish: OwnedFish;
+  is_new_discovery: boolean;
+  placed_in_tank: boolean;
+}
+
+export function hatchEggRpc() {
+  return callSaveRpc<HatchEnvelope>('hatch_egg');
+}
+
+export function toggleFishInTankRpc(fishId: string) {
+  return callSaveRpc<SaveEnvelope>('toggle_fish_in_tank', { p_fish_id: fishId });
+}
+
+export function mergeFishRpc(speciesId: string, stars: 1 | 2) {
+  return callSaveRpc<SaveEnvelope & { fish: OwnedFish }>('merge_fish', {
+    p_species_id: speciesId,
+    p_stars: stars,
   });
+}
 
-  if (!error && data) {
-    return data as UserProfile;
+export function releaseFishRpc(fishId: string) {
+  return callSaveRpc<SaveEnvelope & { refund: number }>('release_fish', { p_fish_id: fishId });
+}
+
+export function startFocusSessionRpc(minutes: 15 | 25 | 50) {
+  return callRpc<{ started_at: string; minutes: number }>('start_focus_session', {
+    p_minutes: minutes,
+  });
+}
+
+export type FocusCompletionResult =
+  | {
+      ok: true;
+      state: GameState;
+      profile: UserProfile | null;
+      creditedMinutes: number;
+      goldBonus: number;
+      eggReady: boolean;
+      eggTier: Rarity | null;
+      minutesRemaining: number | null;
+    }
+  | { ok: false; reason: 'no_active_session' | 'too_early' | 'error'; retryAfterSeconds?: number; error?: string };
+
+interface CompleteFocusResponse {
+  ok: boolean;
+  reason?: 'no_active_session' | 'too_early';
+  retry_after_seconds?: number;
+  save?: GameSaveRow;
+  profile?: UserProfile;
+  credited_minutes?: number;
+  gold_bonus?: number | string;
+  egg_ready?: boolean;
+  egg_tier?: Rarity | null;
+  minutes_remaining?: number | null;
+}
+
+export async function completeFocusSessionRpc(): Promise<FocusCompletionResult> {
+  const res = await callRpc<CompleteFocusResponse>('complete_focus_session');
+  if (!res.ok) return { ok: false, reason: 'error', error: res.error };
+  const d = res.data;
+  if (!d || !d.ok || !d.save) {
+    return {
+      ok: false,
+      reason: d?.reason ?? 'error',
+      retryAfterSeconds: d?.retry_after_seconds,
+    };
   }
-
-  // Fallback direct update if RPC isn't present yet
-  const { data: current } = await supabase
-    .from('profiles')
-    .select('*')
-    .eq('id', userId)
-    .maybeSingle();
-
-  if (!current) return null;
-  const profile = current as UserProfile;
-  const { data: updated } = await supabase
-    .from('profiles')
-    .update({
-      total_focus_minutes: profile.total_focus_minutes + sessionMinutes,
-      total_sessions_completed: profile.total_sessions_completed + 1,
-    })
-    .eq('id', userId)
-    .select('*')
-    .single();
-
-  return (updated as UserProfile) ?? null;
+  return {
+    ok: true,
+    state: rowToGameState(d.save),
+    profile: d.profile ?? null,
+    creditedMinutes: Number(d.credited_minutes ?? 0),
+    goldBonus: Number(d.gold_bonus ?? 0),
+    eggReady: Boolean(d.egg_ready),
+    eggTier: d.egg_tier ?? null,
+    minutesRemaining: typeof d.minutes_remaining === 'number' ? d.minutes_remaining : null,
+  };
 }

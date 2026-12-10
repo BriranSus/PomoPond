@@ -109,13 +109,23 @@ export interface HatchResult {
 
 export type MusicProvider = 'default' | 'youtube';
 
+/** off: stop at the end of the queue · playlist: wrap around · one: repeat the current track */
+export type LoopMode = 'off' | 'playlist' | 'one';
+
+export const LOOP_MODES: LoopMode[] = ['off', 'playlist', 'one'];
+
 export interface TrackInfo {
   title: string;
   source: MusicProvider;
   durationSec: number;
   currentTimeSec: number;
+  /** Channel / artist name when known */
+  artist?: string;
+  /** Artwork URL when known (YouTube thumbnail) */
+  artwork?: string;
 }
 
+/** Legacy v1.2 bookmark of a pasted YouTube link (video or native YouTube playlist) */
 export interface SavedYouTubePlaylist {
   id: string;
   name: string;
@@ -124,12 +134,31 @@ export interface SavedYouTubePlaylist {
   videoId?: string;
 }
 
+export interface PlaylistTrack {
+  /** Unique entry id (the same video can appear twice in one playlist) */
+  id: string;
+  videoId: string;
+  title: string;
+  channel?: string;
+  thumbnail?: string;
+}
+
+export interface CustomPlaylist {
+  id: string;
+  name: string;
+  tracks: PlaylistTrack[];
+  createdAt: number;
+}
+
 export interface MusicPreferences {
   preferredProvider: MusicProvider;
   masterVolume: number; // 0-100
   fadeDurationMs: number; // default 1500
   smoothFadeEnabled?: boolean;
+  loopMode: LoopMode;
+  isShuffled: boolean;
   savedYoutubePlaylists: SavedYouTubePlaylist[];
+  customPlaylists: CustomPlaylist[];
 }
 
 export interface UserProfile {
@@ -138,7 +167,6 @@ export interface UserProfile {
   avatar_url: string | null;
   total_focus_minutes: number;
   total_sessions_completed: number;
-  music_preferences?: MusicPreferences | null;
   created_at: string;
 }
 
@@ -167,6 +195,8 @@ export interface SessionCompletionEvent {
   eggTier: Rarity | null;
   completedWhileAway: boolean;
   cycleCount: number;
+  /** Set when the server could not verify / credit a focus session */
+  rewardError?: string;
 }
 
 export const RARITY_ORDER: Rarity[] = [

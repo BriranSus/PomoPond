@@ -102,9 +102,17 @@
           to display your profile avatar inside PomoPond.
         </li>
         <li>
+          <strong>Music Library &amp; Preferences:</strong> Your custom playlists (the YouTube video
+          IDs, titles and channel names you add), saved YouTube links, volume, loop/shuffle and fade
+          settings are stored in your private Supabase settings record. Only your own account can
+          read them; they are not shown to other users.
+        </li>
+        <li>
           <strong>Local Browser Preferences:</strong> Non-sensitive UI preferences (such as audio
           volume/mute state and active countdown timestamps) are stored locally in your browser's
-          <code>localStorage</code> so your timer continues smoothly across tabs.
+          <code>localStorage</code> so your timer continues smoothly across tabs. Recent YouTube
+          search results are cached in <code>sessionStorage</code> for the current browser session
+          only.
         </li>
       </ul>
 
@@ -126,6 +134,19 @@
         account. The web interface is hosted on <strong>GitHub Pages</strong>.
       </p>
       <p>
+        <strong>YouTube API Services:</strong> PomoPond uses YouTube API Services (the YouTube
+        embedded player and the YouTube Data API v3) to search for and play YouTube / YouTube Music
+        videos. When you search, your search text is sent to YouTube; when you play a video, the
+        embedded YouTube player loads from YouTube's servers and YouTube may collect information
+        under its own policies. PomoPond does not access your YouTube or Google account through
+        these features. By using them you are also bound by the
+        <a href="https://www.youtube.com/t/terms" target="_blank" rel="noreferrer">YouTube Terms of Service</a>,
+        and your data is handled by Google according to the
+        <a href="https://policies.google.com/privacy" target="_blank" rel="noreferrer">Google Privacy Policy</a>.
+        You can review or revoke third-party access to your Google account at any time via
+        <a href="https://security.google.com/settings/security/permissions" target="_blank" rel="noreferrer">Google security settings</a>.
+      </p>
+      <p>
         We do <strong>not</strong> sell, rent, or share your personal data with advertisers or data
         brokers. PomoPond's use of information received from Google APIs adheres to the
         <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noreferrer">
@@ -136,6 +157,7 @@
       <h2>4. Your Rights &amp; Data Control</h2>
       <ul>
         <li>You may update your display name or profile picture at any time inside the Profile modal.</li>
+        <li>You may rename or delete your custom playlists and saved links at any time in the music player.</li>
         <li>You may remove friends or cancel pending friend requests at any time inside the Friends tab.</li>
         <li>
           You may revoke PomoPond's Google sign-in access at any time via your

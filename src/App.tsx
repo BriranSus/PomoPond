@@ -16,45 +16,43 @@ import { FishdexView } from './components/FishdexView';
 import { FishManagerView } from './components/FishManagerView';
 import { FriendsView } from './components/FriendsView';
 import { HatchRevealModal } from './components/HatchRevealModal';
-import { MigrationModal } from './components/MigrationModal';
-import { MusicPlayerBar } from './components/MusicPlayerBar';
+import { MusicPlayerBar } from './components/music/MusicPlayerBar';
+import { Notice, NoticeToast, NoticeTone } from './components/NoticeToast';
 import { PomodoroWidget } from './components/PomodoroWidget';
 import { ProfileModal } from './components/ProfileModal';
 import { TitleScreen } from './components/TitleScreen';
 import { TopBar } from './components/TopBar';
 import { EGG_BY_TIER } from './data/eggs';
-import { getFishReleaseRefund } from './data/species';
+import { SPECIES_BY_ID } from './data/species';
 import {
   SessionCompletePayload,
   useBackgroundPomodoro,
 } from './hooks/useBackgroundPomodoro';
+import { useMusicPreferences } from './hooks/useMusicPreferences';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import {
   GameState,
   HatchResult,
-  MusicPreferences,
-  MusicProvider,
   OwnedFish,
   Rarity,
-  SavedYouTubePlaylist,
   SessionCompletionEvent,
-  StarRank,
   UserProfile,
 } from './types';
 import { musicEngine, MusicEngineSnapshot } from './audio/MusicEngine';
 import {
+  buyEggRpc,
   collectOfflineGoldRpc,
-  DEFAULT_MUSIC_PREFERENCES,
+  completeFocusSessionRpc,
+  fetchMusicPreferences,
   fetchOrCreateGameSave,
   fetchOrCreateProfile,
   fetchServerTimeOffsetMs,
-  isFreshStarterCloudSave,
-  normalizeMusicPreferences,
-  recordFocusCompletionRpc,
-  saveGameStateToCloud,
-  saveMusicPreferencesToCloud,
+  hatchEggRpc,
+  mergeFishRpc,
+  releaseFishRpc,
+  startFocusSessionRpc,
+  toggleFishInTankRpc,
 } from './utils/cloudSave';
-import { rollEggGacha } from './utils/gacha';
 import {
   getNotificationPermission,
   NotificationPermissionState,
@@ -64,10 +62,7 @@ import {
 } from './utils/notifications';
 import { calculateOfflineGold, getTankGoldPerHour } from './utils/offlineGold';
 import {
-  clearLegacyLocalSave,
   createStarterGameState,
-  detectLegacyLocalSave,
-  dismissLegacyMigration,
   loadPrefs,
   savePrefs,
   UserPrefs,
@@ -76,7 +71,8 @@ import {
 type TabId = 'aquarium' | 'shop' | 'fish' | 'fishdex' | 'friends';
 type ScreenPhase = 'title' | 'entering' | 'playing';
 
-const NO_EGG_POMODORO_BONUS = 25;
+/** Max wait for the one automatic re-check when the server says a session ended too early */
+const MAX_COMPLETION_RETRY_SECONDS = 120;
 
 // Serene preview swimmers shown behind the Title Screen before login
 const TITLE_PREVIEW_FISH: OwnedFish[] = [
@@ -93,6 +89,10 @@ function makeId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
+function breakHintFor(nextMode: SessionCompletionEvent['nextMode']): string {
+  return nextMode === 'longBreak' ? '15m long break ready.' : '5m short break ready.';
+}
+
 export default function App() {
   // Auth & Profile state
   const [session, setSession] = useState<Session | null>(null);
@@ -104,23 +104,18 @@ export default function App() {
   // Title Screen & Fade/Zoom transition phase
   const [screenPhase, setScreenPhase] = useState<ScreenPhase>('title');
 
-  // Cloud Game State + Migration state
+  // Server-authoritative game state (read from Supabase, mutated only via RPCs)
   const [gameState, setGameState] = useState<GameState>(() =>
     createStarterGameState()
   );
   const [cloudLoaded, setCloudLoaded] = useState(false);
-  const [legacySaveToMigrate, setLegacySaveToMigrate] =
-    useState<GameState | null>(null);
   const [serverTimeOffsetMs, setServerTimeOffsetMs] = useState(0);
   const [collectingGold, setCollectingGold] = useState(false);
   const [pendingFriendRequests, setPendingFriendRequests] = useState(0);
 
-  // Local device preferences & unified MusicEngine state
+  // Local device audio preferences, cloud music preferences & MusicEngine state
   const [prefs, setPrefs] = useState<UserPrefs>(() => loadPrefs());
-  const [musicPrefs, setMusicPrefs] = useState<MusicPreferences>(() => ({
-    ...DEFAULT_MUSIC_PREFERENCES,
-    masterVolume: Math.round(loadPrefs().audioVolume * 100),
-  }));
+  const music = useMusicPreferences(session?.user.id ?? null);
   const [musicSnapshot, setMusicSnapshot] = useState<MusicEngineSnapshot>(() =>
     musicEngine.getSnapshot()
   );
@@ -129,22 +124,33 @@ export default function App() {
   const [hatchResult, setHatchResult] = useState<HatchResult | null>(null);
   const [completionToast, setCompletionToast] =
     useState<SessionCompletionEvent | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
   const [notificationPermission, setNotificationPermission] =
     useState<NotificationPermissionState>(() => getNotificationPermission());
 
   const stateRef = useRef<GameState>(gameState);
   const sessionRef = useRef<Session | null>(session);
-  const cloudLoadedRef = useRef<boolean>(cloudLoaded);
-  const serverOffsetRef = useRef<number>(serverTimeOffsetMs);
-  const saveDebounceRef = useRef<number | null>(null);
-  const musicSaveDebounceRef = useRef<number | null>(null);
-  const musicPrefsRef = useRef<MusicPreferences>(musicPrefs);
+  const economyBusyRef = useRef(false);
+  const completionRetryRef = useRef<number | null>(null);
+  const hydratedUserIdRef = useRef<string | null>(null);
+  const musicLoadTimerRef = useRef<number | null>(null);
 
   stateRef.current = gameState;
   sessionRef.current = session;
-  cloudLoadedRef.current = cloudLoaded;
-  serverOffsetRef.current = serverTimeOffsetMs;
-  musicPrefsRef.current = musicPrefs;
+
+  const showNotice = useCallback(
+    (tone: NoticeTone, message: string, action?: { label: string; run: () => void }) => {
+      setNotice({
+        id: makeId(),
+        tone,
+        message,
+        actionLabel: action?.label,
+        onAction: action?.run,
+      });
+    },
+    []
+  );
+  const dismissNotice = useCallback(() => setNotice(null), []);
 
   // Subscribe to unified MusicEngine snapshots & initialize local audio preferences
   useEffect(() => {
@@ -160,6 +166,17 @@ export default function App() {
   useEffect(() => {
     savePrefs(prefs);
   }, [prefs]);
+
+  // Surface playlist / preference save failures
+  const { saveStatus, retrySave } = music;
+  useEffect(() => {
+    if (saveStatus === 'error') {
+      showNotice('error', "Couldn't save your music library to the cloud.", {
+        label: 'Retry',
+        run: retrySave,
+      });
+    }
+  }, [saveStatus, retrySave, showNotice]);
 
   // Register Service Worker for native Windows desktop notifications
   useEffect(() => {
@@ -181,58 +198,62 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [completionToast]);
 
-  // Immediate cloud save helper (for gacha hatches, merges, purchases, completions)
-  const flushCloudSave = useCallback((nextState: GameState) => {
-    const uid = sessionRef.current?.user.id;
-    if (!uid || !cloudLoadedRef.current) return;
-    if (saveDebounceRef.current !== null) {
-      window.clearTimeout(saveDebounceRef.current);
-      saveDebounceRef.current = null;
+  // Load the user's private music library. A failed read is retried and never treated as an
+  // empty library (cloud writes stay blocked in useMusicPreferences until this succeeds).
+  const {
+    hydrate: hydrateMusic,
+    reset: resetMusic,
+    markLoadFailed: markMusicLoadFailed,
+  } = music;
+  const cancelMusicLoadRetry = useCallback(() => {
+    if (musicLoadTimerRef.current !== null) {
+      window.clearTimeout(musicLoadTimerRef.current);
+      musicLoadTimerRef.current = null;
     }
-    saveGameStateToCloud(uid, nextState);
   }, []);
-
-  // Debounced cloud save helper (for frequent or secondary mutations)
-  const scheduleCloudSave = useCallback((nextState: GameState) => {
-    const uid = sessionRef.current?.user.id;
-    if (!uid || !cloudLoadedRef.current) return;
-    if (saveDebounceRef.current !== null) {
-      window.clearTimeout(saveDebounceRef.current);
-    }
-    saveDebounceRef.current = window.setTimeout(() => {
-      saveDebounceRef.current = null;
-      saveGameStateToCloud(uid, nextState);
-    }, 650);
-  }, []);
-
-  // Persist music_preferences to Supabase profiles (debounced for volume slider, immediate for playlists/source)
-  const persistMusicPrefs = useCallback(
-    (next: MusicPreferences, immediate = false) => {
-      setMusicPrefs(next);
-      musicPrefsRef.current = next;
-      const uid = sessionRef.current?.user.id;
-      if (!uid) return;
-      if (musicSaveDebounceRef.current !== null) {
-        window.clearTimeout(musicSaveDebounceRef.current);
-        musicSaveDebounceRef.current = null;
-      }
-      if (immediate) {
-        void saveMusicPreferencesToCloud(uid, next);
-      } else {
-        musicSaveDebounceRef.current = window.setTimeout(() => {
-          musicSaveDebounceRef.current = null;
-          void saveMusicPreferencesToCloud(uid, next);
-        }, 700);
-      }
+  const loadMusicLibrary = useCallback(
+    (userId: string) => {
+      cancelMusicLoadRetry();
+      const attemptLoad = async (attempt: number): Promise<void> => {
+        const loaded = await fetchMusicPreferences(userId);
+        if (hydratedUserIdRef.current !== userId) return; // signed out / switched user
+        if (loaded) {
+          hydrateMusic(loaded);
+          setPrefs((p) => ({ ...p, audioVolume: loaded.masterVolume / 100 }));
+          if (attempt > 0) showNotice('success', 'Music library loaded.');
+          return;
+        }
+        markMusicLoadFailed();
+        if (attempt < 4) {
+          if (attempt === 0) {
+            showNotice('info', "Couldn't load your music library yet — retrying…");
+          }
+          musicLoadTimerRef.current = window.setTimeout(() => {
+            musicLoadTimerRef.current = null;
+            void attemptLoad(attempt + 1);
+          }, 2000 * 2 ** attempt);
+        } else {
+          showNotice(
+            'error',
+            "Couldn't load your music library. Playlist changes are paused until it loads.",
+            { label: 'Retry', run: () => loadMusicLibrary(userId) }
+          );
+        }
+      };
+      void attemptLoad(0);
     },
-    []
+    [cancelMusicLoadRetry, hydrateMusic, markMusicLoadFailed, showNotice]
   );
 
-  // Load user's profile, cloud game save, server clock offset & friend request badge
-  const hydrateUserSession = useCallback(async (activeSession: Session) => {
-    const user = activeSession.user;
-    const [loadedProfile, loadedSave, offsetMs, incomingReqCountRes] =
-      await Promise.all([
+  // Load user's profile, game save, server clock offset & friend badge (+ music library)
+  const hydrateUserSession = useCallback(
+    async (activeSession: Session) => {
+      const user = activeSession.user;
+      // Supabase re-emits SIGNED_IN on tab focus; only load once per signed-in user
+      if (hydratedUserIdRef.current === user.id) return;
+      hydratedUserIdRef.current = user.id;
+      loadMusicLibrary(user.id);
+      const [loadedProfile, loadedSave, offsetMs, incomingReqCountRes] = await Promise.all([
         fetchOrCreateProfile(user),
         fetchOrCreateGameSave(user.id),
         fetchServerTimeOffsetMs(),
@@ -242,36 +263,16 @@ export default function App() {
           .eq('addressee_id', user.id)
           .eq('status', 'pending'),
       ]);
+      if (hydratedUserIdRef.current !== user.id) return;
 
-    setProfile(loadedProfile);
-    setGameState(loadedSave);
-    setServerTimeOffsetMs(offsetMs);
-    setPendingFriendRequests(incomingReqCountRes.count ?? 0);
-    setCloudLoaded(true);
-
-    // Hydrate cloud music preferences into unified MusicEngine
-    const cloudMusic = normalizeMusicPreferences(loadedProfile.music_preferences);
-    setMusicPrefs(cloudMusic);
-    musicPrefsRef.current = cloudMusic;
-    musicEngine.applyPreferences({
-      preferredProvider: cloudMusic.preferredProvider,
-      masterVolume: cloudMusic.masterVolume,
-      fadeDurationMs: cloudMusic.fadeDurationMs,
-      smoothFadeEnabled: cloudMusic.smoothFadeEnabled !== false,
-    });
-    setPrefs((p) => ({
-      ...p,
-      audioVolume: cloudMusic.masterVolume / 100,
-    }));
-
-    // Check v1.0 localStorage migration if cloud save is still at fresh starter state
-    if (isFreshStarterCloudSave(loadedSave)) {
-      const legacy = detectLegacyLocalSave();
-      if (legacy) {
-        setLegacySaveToMigrate(legacy);
-      }
-    }
-  }, []);
+      setProfile(loadedProfile);
+      setGameState(loadedSave);
+      setServerTimeOffsetMs(offsetMs);
+      setPendingFriendRequests(incomingReqCountRes.count ?? 0);
+      setCloudLoaded(true);
+    },
+    [loadMusicLibrary]
+  );
 
   // Supabase Auth subscription
   useEffect(() => {
@@ -295,15 +296,22 @@ export default function App() {
         setSession(newSession);
         if (newSession) {
           setAuthModalMode(null);
-          hydrateUserSession(newSession);
+          void hydrateUserSession(newSession);
         } else {
+          hydratedUserIdRef.current = null;
           setProfile(null);
           setCloudLoaded(false);
-          setLegacySaveToMigrate(null);
+          setGameState(createStarterGameState());
           setPendingFriendRequests(0);
           setShowProfileModal(false);
           setScreenPhase('title');
-          void musicEngine.stopAll();
+          cancelMusicLoadRetry();
+          resetMusic();
+          if (completionRetryRef.current !== null) {
+            window.clearTimeout(completionRetryRef.current);
+            completionRetryRef.current = null;
+          }
+          void musicEngine.resetForSignOut();
         }
       }
     );
@@ -311,8 +319,9 @@ export default function App() {
     return () => {
       mounted = false;
       sub.subscription.unsubscribe();
+      cancelMusicLoadRetry();
     };
-  }, [hydrateUserSession]);
+  }, [hydrateUserSession, resetMusic, cancelMusicLoadRetry]);
 
   // Periodically re-sync server clock offset every 5 minutes while signed in
   useEffect(() => {
@@ -347,15 +356,9 @@ export default function App() {
         audioVolume: vol0to100 / 100,
         audioMuted: vol0to100 <= 0,
       }));
-      persistMusicPrefs(
-        {
-          ...musicPrefsRef.current,
-          masterVolume: vol0to100,
-        },
-        false
-      );
+      music.setMasterVolume(vol0to100);
     },
-    [persistMusicPrefs]
+    [music]
   );
 
   const handleMusicMuteToggled = useCallback(() => {
@@ -364,89 +367,105 @@ export default function App() {
     setPrefs((p) => ({ ...p, audioMuted: nextMuted }));
   }, []);
 
-  const handleMusicProviderChanged = useCallback(
-    (provider: MusicProvider) => {
-      persistMusicPrefs(
-        {
-          ...musicPrefsRef.current,
-          preferredProvider: provider,
-        },
-        true
-      );
+  /**
+   * Runs one server-validated economy action at a time (prevents double clicks from
+   * firing duplicate purchases) and applies the authoritative save the server returns.
+   */
+  const runEconomyAction = useCallback(
+    async <T,>(
+      action: () => Promise<
+        { ok: true; data: T & { state: GameState } } | { ok: false; error: string }
+      >
+    ): Promise<(T & { state: GameState }) | null> => {
+      if (economyBusyRef.current || !sessionRef.current) return null;
+      economyBusyRef.current = true;
+      try {
+        const res = await action();
+        if (!res.ok) {
+          showNotice('error', res.error);
+          return null;
+        }
+        setGameState(res.data.state);
+        return res.data;
+      } finally {
+        economyBusyRef.current = false;
+      }
     },
-    [persistMusicPrefs]
+    [showNotice]
   );
 
-  const handleMusicFadeChanged = useCallback(
-    (enabled: boolean, durationMs: number) => {
-      musicEngine.setSmoothFadeEnabled(enabled);
-      musicEngine.setFadeDurationMs(durationMs);
-      persistMusicPrefs(
-        {
-          ...musicPrefsRef.current,
-          smoothFadeEnabled: enabled,
-          fadeDurationMs: durationMs,
-        },
-        true
-      );
-    },
-    [persistMusicPrefs]
-  );
+  const applyFocusCompletion = useCallback(
+    async (payload: SessionCompletePayload, isRetry: boolean) => {
+      const { nextMode, cycleCount, completedWhileAway } = payload;
+      const result = await completeFocusSessionRpc();
 
-  const handleSaveYouTubePlaylist = useCallback(
-    (playlist: SavedYouTubePlaylist) => {
-      const next: MusicPreferences = {
-        ...musicPrefsRef.current,
-        savedYoutubePlaylists: [
-          playlist,
-          ...musicPrefsRef.current.savedYoutubePlaylists,
-        ],
+      if (!result.ok && result.reason === 'too_early' && !isRetry) {
+        const wait = result.retryAfterSeconds ?? 0;
+        if (wait > 0 && wait <= MAX_COMPLETION_RETRY_SECONDS) {
+          completionRetryRef.current = window.setTimeout(() => {
+            completionRetryRef.current = null;
+            void applyFocusCompletion(payload, true);
+          }, (wait + 2) * 1000);
+          return;
+        }
+      }
+
+      const breakHint = breakHintFor(nextMode);
+      const base: SessionCompletionEvent = {
+        id: makeId(),
+        mode: 'focus',
+        nextMode,
+        completedAt: Date.now(),
+        creditedMinutes: 0,
+        goldBonus: 0,
+        eggReadyToHatch: false,
+        eggTier: null,
+        completedWhileAway,
+        cycleCount,
       };
-      persistMusicPrefs(next, true);
+
+      if (!result.ok) {
+        const rewardError =
+          result.reason === 'no_active_session'
+            ? "This session wasn't registered with the server when it started, so no reward was given."
+            : result.reason === 'too_early'
+            ? 'The server could not confirm the full focus time, so no reward was given.'
+            : `Reward not saved: ${result.error ?? 'server unavailable'}.`;
+        setCompletionToast({ ...base, rewardError });
+        sendWindowsNotification('Pomodoro Completed', `Focus finished. ${breakHint}`);
+        musicEngine.playCompletionChime();
+        return;
+      }
+
+      setGameState(result.state);
+      if (result.profile) setProfile(result.profile);
+
+      setCompletionToast({
+        ...base,
+        creditedMinutes: result.creditedMinutes,
+        goldBonus: result.goldBonus,
+        eggReadyToHatch: result.eggReady,
+        eggTier: result.eggTier,
+      });
+
+      let body: string;
+      if (result.eggTier) {
+        const eggName = EGG_BY_TIER[result.eggTier].name;
+        body = result.eggReady
+          ? `${eggName} is ready to hatch! ${breakHint}`
+          : `${eggName} has ${result.minutesRemaining ?? 0}m left. ${breakHint}`;
+      } else {
+        body = `Earned +${result.goldBonus} Gold. ${breakHint}`;
+      }
+      sendWindowsNotification('Pomodoro Completed', body);
+      musicEngine.playCompletionChime();
     },
-    [persistMusicPrefs]
+    []
   );
-
-  const handleDeleteYouTubePlaylist = useCallback(
-    (id: string) => {
-      const next: MusicPreferences = {
-        ...musicPrefsRef.current,
-        savedYoutubePlaylists:
-          musicPrefsRef.current.savedYoutubePlaylists.filter((p) => p.id !== id),
-      };
-      persistMusicPrefs(next, true);
-    },
-    [persistMusicPrefs]
-  );
-
-  const handleImportLegacySave = useCallback(async () => {
-    if (!legacySaveToMigrate || !sessionRef.current) return;
-    const serverNow = Date.now() + serverOffsetRef.current;
-    const migrated: GameState = {
-      ...legacySaveToMigrate,
-      lastCollectedAt: Math.min(legacySaveToMigrate.lastCollectedAt, serverNow),
-    };
-    const ok = await saveGameStateToCloud(sessionRef.current.user.id, migrated);
-    if (ok) {
-      setGameState(migrated);
-      clearLegacyLocalSave();
-      setLegacySaveToMigrate(null);
-    }
-  }, [legacySaveToMigrate]);
-
-  const handleStartFresh = useCallback(() => {
-    dismissLegacyMigration();
-    setLegacySaveToMigrate(null);
-  }, []);
 
   const handleSessionComplete = useCallback(
-    ({
-      completedMode,
-      nextMode,
-      creditMinutes,
-      cycleCount,
-      completedWhileAway,
-    }: SessionCompletePayload) => {
+    (payload: SessionCompletePayload) => {
+      const { completedMode, nextMode, cycleCount, completedWhileAway } = payload;
       if (completedMode !== 'focus') {
         const isLong = completedMode === 'longBreak';
         setCompletionToast({
@@ -472,83 +491,10 @@ export default function App() {
         return;
       }
 
-      const current = stateRef.current;
-      const hasActiveIncubatingEgg =
-        current.incubator !== null && current.incubator.minutesRemaining > 0;
-
-      let nextEggReady = false;
-      let nextEggRemaining = 0;
-      const eggTier: Rarity | null = current.incubator?.eggTier ?? null;
-      let goldBonus = 0;
-      let updatedState: GameState;
-
-      if (hasActiveIncubatingEgg && current.incubator) {
-        nextEggRemaining = Math.max(
-          0,
-          current.incubator.minutesRemaining - creditMinutes
-        );
-        nextEggReady = nextEggRemaining <= 0;
-        updatedState = {
-          ...current,
-          incubator: {
-            ...current.incubator,
-            minutesRemaining: nextEggRemaining,
-          },
-        };
-      } else {
-        goldBonus = NO_EGG_POMODORO_BONUS;
-        updatedState = {
-          ...current,
-          gold: current.gold + NO_EGG_POMODORO_BONUS,
-        };
-      }
-
-      setGameState(updatedState);
-      flushCloudSave(updatedState);
-
-      // Increment user's cloud Focus Statistics in Supabase profiles
-      const uid = sessionRef.current?.user.id;
-      if (uid && creditMinutes > 0) {
-        recordFocusCompletionRpc(uid, creditMinutes).then((updatedProfile) => {
-          if (updatedProfile) {
-            setProfile(updatedProfile);
-          }
-        });
-      }
-
-      const event: SessionCompletionEvent = {
-        id: makeId(),
-        mode: 'focus',
-        nextMode,
-        completedAt: Date.now(),
-        creditedMinutes: creditMinutes,
-        goldBonus,
-        eggReadyToHatch: nextEggReady,
-        eggTier,
-        completedWhileAway,
-        cycleCount,
-      };
-      setCompletionToast(event);
-
-      const breakHint =
-        nextMode === 'longBreak'
-          ? '4/4 done — 15m long break ready.'
-          : `${cycleCount}/4 done — 5m break ready.`;
-
-      let body = `${creditMinutes}m focus finished. ${breakHint}`;
-      if (hasActiveIncubatingEgg && eggTier) {
-        const eggName = EGG_BY_TIER[eggTier].name;
-        body = nextEggReady
-          ? `${eggName} is ready to hatch! ${breakHint}`
-          : `${eggName} has ${nextEggRemaining}m left. ${breakHint}`;
-      } else {
-        body = `Earned +${NO_EGG_POMODORO_BONUS} Gold. ${breakHint}`;
-      }
-
-      sendWindowsNotification('Pomodoro Completed', body);
-      musicEngine.playCompletionChime();
+      if (!sessionRef.current) return;
+      void applyFocusCompletion(payload, false);
     },
-    [flushCloudSave]
+    [applyFocusCompletion]
   );
 
   const pomodoro = useBackgroundPomodoro({
@@ -581,8 +527,21 @@ export default function App() {
         setNotificationPermission(res);
       });
     }
+
+    // A fresh focus session is registered with the server so its reward can be verified.
+    const { mode, status, presetMinutes } = pomodoro.timer;
+    if (mode === 'focus' && status === 'idle' && sessionRef.current) {
+      void startFocusSessionRpc(presetMinutes).then((res) => {
+        if (!res.ok) {
+          showNotice(
+            'error',
+            `Couldn't register this focus session with the server, so it may not earn a reward. ${res.error}`
+          );
+        }
+      });
+    }
     pomodoro.start();
-  }, [notificationPermission, pomodoro]);
+  }, [notificationPermission, pomodoro, showNotice]);
 
   const activeFish = useMemo(
     () => gameState.ownedFish.filter((f) => f.inTank),
@@ -604,111 +563,57 @@ export default function App() {
 
   // Server-validated offline gold collection via PostgreSQL RPC
   const handleCollectGold = useCallback(async () => {
-    const hourlyRate = getTankGoldPerHour(stateRef.current.ownedFish);
-    if (hourlyRate <= 0 || collectingGold) return;
+    if (getTankGoldPerHour(stateRef.current.ownedFish) <= 0 || collectingGold) return;
 
     setCollectingGold(true);
     try {
-      const rpcResult = await collectOfflineGoldRpc(hourlyRate);
-      if (rpcResult) {
-        setGameState((prev) => ({
-          ...prev,
-          gold: rpcResult.gold,
-          lastCollectedAt: rpcResult.lastCollectedAt,
-        }));
-        setServerTimeOffsetMs(rpcResult.lastCollectedAt - Date.now());
-        setNowMs(Date.now());
+      const res = await collectOfflineGoldRpc();
+      if (!res.ok) {
+        showNotice('error', res.error);
+        return;
       }
+      setGameState((prev) => ({
+        ...prev,
+        gold: res.data.gold,
+        lastCollectedAt: res.data.lastCollectedAt,
+      }));
+      setServerTimeOffsetMs(res.data.lastCollectedAt - Date.now());
+      setNowMs(Date.now());
     } finally {
       setCollectingGold(false);
     }
-  }, [collectingGold]);
+  }, [collectingGold, showNotice]);
 
   const handleBuyEgg = useCallback(
-    (tier: Rarity) => {
+    async (tier: Rarity) => {
       const config = EGG_BY_TIER[tier];
       const prev = stateRef.current;
-      if (prev.incubator !== null) return;
-      if (prev.gold < config.cost) return;
+      if (prev.incubator !== null || prev.gold < config.cost) return;
 
-      const next: GameState = {
-        ...prev,
-        gold: prev.gold - config.cost,
-        incubator: {
-          eggTier: tier,
-          minutesRemaining: config.incubationMinutes,
-          totalMinutes: config.incubationMinutes,
-        },
-      };
-      setGameState(next);
-      flushCloudSave(next);
-      setActiveTab('aquarium');
+      const res = await runEconomyAction(() => buyEggRpc(tier));
+      if (res) setActiveTab('aquarium');
     },
-    [flushCloudSave]
+    [runEconomyAction]
   );
 
   const handleHatch = useCallback(async () => {
     const current = stateRef.current;
     if (!current.incubator || current.incubator.minutesRemaining > 0) return;
 
-    const rolledSpecies = rollEggGacha(current.incubator.eggTier);
-    const activeCount = current.ownedFish.filter((f) => f.inTank).length;
-    const placedInTank = activeCount < current.tankCapacity;
-    const prevDex = current.fishdex[rolledSpecies.id];
-    const isNewDiscovery = !prevDex?.discovered;
-
-    const newFish: OwnedFish = {
-      id: makeId(),
-      speciesId: rolledSpecies.id,
-      stars: 1,
-      inTank: placedInTank,
-    };
-
-    // Bank server-validated offline gold before tank Gold/hr rate increases
-    let baseGold = current.gold;
-    let baseLastCollected = current.lastCollectedAt;
-    if (placedInTank) {
-      const oldRate = getTankGoldPerHour(current.ownedFish);
-      const rpcRes = await collectOfflineGoldRpc(oldRate);
-      if (rpcRes) {
-        baseGold = rpcRes.gold;
-        baseLastCollected = rpcRes.lastCollectedAt;
-        setServerTimeOffsetMs(rpcRes.lastCollectedAt - Date.now());
-      }
+    const res = await runEconomyAction(() => hatchEggRpc());
+    if (!res) return;
+    const species = SPECIES_BY_ID[res.fish.speciesId];
+    if (!species) {
+      showNotice('error', 'Hatched an unknown species. Please refresh the page.');
+      return;
     }
-
-    const existingDex = current.fishdex[rolledSpecies.id] ?? {
-      discovered: false,
-      maxStars: 1 as StarRank,
-      totalHatched: 0,
-    };
-
-    const next: GameState = {
-      ...current,
-      gold: baseGold,
-      lastCollectedAt: baseLastCollected,
-      incubator: null,
-      ownedFish: [...current.ownedFish, newFish],
-      fishdex: {
-        ...current.fishdex,
-        [rolledSpecies.id]: {
-          discovered: true,
-          maxStars: existingDex.maxStars,
-          totalHatched: existingDex.totalHatched + 1,
-        },
-      },
-    };
-
-    setGameState(next);
-    flushCloudSave(next);
-
     setHatchResult({
-      fish: newFish,
-      species: rolledSpecies,
-      isNewDiscovery,
-      placedInTank,
+      fish: res.fish,
+      species,
+      isNewDiscovery: res.is_new_discovery,
+      placedInTank: res.placed_in_tank,
     });
-  }, [flushCloudSave]);
+  }, [runEconomyAction, showNotice]);
 
   const handleToggleInTank = useCallback(
     async (fishId: string) => {
@@ -717,129 +622,28 @@ export default function App() {
       if (!target) return;
       const activeCount = prev.ownedFish.filter((f) => f.inTank).length;
       if (!target.inTank && activeCount >= prev.tankCapacity) return;
-
-      const oldRate = getTankGoldPerHour(prev.ownedFish);
-      const rpcRes = await collectOfflineGoldRpc(oldRate);
-      const baseGold = rpcRes ? rpcRes.gold : prev.gold;
-      const baseLastCollected = rpcRes
-        ? rpcRes.lastCollectedAt
-        : prev.lastCollectedAt;
-      if (rpcRes) {
-        setServerTimeOffsetMs(rpcRes.lastCollectedAt - Date.now());
-      }
-
-      const next: GameState = {
-        ...prev,
-        gold: baseGold,
-        lastCollectedAt: baseLastCollected,
-        ownedFish: prev.ownedFish.map((f) =>
-          f.id === fishId ? { ...f, inTank: !f.inTank } : f
-        ),
-      };
-      setGameState(next);
-      scheduleCloudSave(next);
+      await runEconomyAction(() => toggleFishInTankRpc(fishId));
     },
-    [scheduleCloudSave]
+    [runEconomyAction]
   );
 
   const handleMerge = useCallback(
     async (speciesId: string, stars: 1 | 2) => {
-      const prev = stateRef.current;
-      const matching = prev.ownedFish.filter(
+      const matching = stateRef.current.ownedFish.filter(
         (f) => f.speciesId === speciesId && f.stars === stars
       );
       if (matching.length < 3) return;
-
-      const oldRate = getTankGoldPerHour(prev.ownedFish);
-      const rpcRes = await collectOfflineGoldRpc(oldRate);
-      const baseGold = rpcRes ? rpcRes.gold : prev.gold;
-      const baseLastCollected = rpcRes
-        ? rpcRes.lastCollectedAt
-        : prev.lastCollectedAt;
-      if (rpcRes) {
-        setServerTimeOffsetMs(rpcRes.lastCollectedAt - Date.now());
-      }
-
-      const sorted = [...matching].sort(
-        (a, b) => Number(a.inTank) - Number(b.inTank)
-      );
-      const toConsume = sorted.slice(0, 3);
-      const consumeIds = new Set(toConsume.map((f) => f.id));
-
-      const remainingFish = prev.ownedFish.filter((f) => !consumeIds.has(f.id));
-      const remainingActiveCount = remainingFish.filter((f) => f.inTank).length;
-      const anyWasInTank = toConsume.some((f) => f.inTank);
-      const resultInTank =
-        anyWasInTank || remainingActiveCount < prev.tankCapacity;
-
-      const nextStars = (stars + 1) as StarRank;
-      const mergedFish: OwnedFish = {
-        id: makeId(),
-        speciesId,
-        stars: nextStars,
-        inTank: resultInTank && remainingActiveCount < prev.tankCapacity,
-      };
-
-      const existingDex = prev.fishdex[speciesId] ?? {
-        discovered: true,
-        maxStars: 1 as StarRank,
-        totalHatched: 1,
-      };
-      const updatedMaxStars = Math.max(
-        existingDex.maxStars,
-        nextStars
-      ) as StarRank;
-
-      const next: GameState = {
-        ...prev,
-        gold: baseGold,
-        lastCollectedAt: baseLastCollected,
-        ownedFish: [...remainingFish, mergedFish],
-        fishdex: {
-          ...prev.fishdex,
-          [speciesId]: {
-            ...existingDex,
-            discovered: true,
-            maxStars: updatedMaxStars,
-          },
-        },
-      };
-
-      setGameState(next);
-      flushCloudSave(next);
+      await runEconomyAction(() => mergeFishRpc(speciesId, stars));
     },
-    [flushCloudSave]
+    [runEconomyAction]
   );
 
   const handleRelease = useCallback(
     async (fishId: string) => {
-      const prev = stateRef.current;
-      const target = prev.ownedFish.find((f) => f.id === fishId);
-      if (!target) return;
-      const refund = getFishReleaseRefund(target.speciesId, target.stars);
-
-      let baseGold = prev.gold;
-      let baseLastCollected = prev.lastCollectedAt;
-      if (target.inTank) {
-        const oldRate = getTankGoldPerHour(prev.ownedFish);
-        const rpcRes = await collectOfflineGoldRpc(oldRate);
-        if (rpcRes) {
-          baseGold = rpcRes.gold;
-          baseLastCollected = rpcRes.lastCollectedAt;
-          setServerTimeOffsetMs(rpcRes.lastCollectedAt - Date.now());
-        }
-      }
-
-      const next: GameState = {
-        ...prev,
-        gold: baseGold + refund,
-        lastCollectedAt: baseLastCollected,
-        ownedFish: prev.ownedFish.filter((f) => f.id !== fishId),
-      };
-      setGameState(next);
-      flushCloudSave(next);
+      if (!stateRef.current.ownedFish.some((f) => f.id === fishId)) return;
+      await runEconomyAction(() => releaseFishRpc(fishId));
     },
-    [flushCloudSave]
+    [runEconomyAction]
   );
 
   const hasMergeReady = useMemo(() => {
@@ -998,23 +802,13 @@ export default function App() {
                     <div className="text-slate-400 mt-0.5 leading-relaxed">
                       {completionToast.mode !== 'focus'
                         ? 'Break finished — ready to start your next focus session.'
+                        : completionToast.rewardError
+                        ? `${completionToast.rewardError} ${breakHintFor(completionToast.nextMode)}`
                         : completionToast.goldBonus > 0
-                        ? `Earned +${completionToast.goldBonus} Gold. ${
-                            completionToast.nextMode === 'longBreak'
-                              ? '15m long break ready.'
-                              : '5m short break ready.'
-                          }`
+                        ? `Earned +${completionToast.goldBonus} Gold. ${breakHintFor(completionToast.nextMode)}`
                         : completionToast.eggReadyToHatch
-                        ? `Egg is ready to hatch! ${
-                            completionToast.nextMode === 'longBreak'
-                              ? '15m long break ready.'
-                              : '5m short break ready.'
-                          }`
-                        : `Applied -${completionToast.creditedMinutes}m to incubator. ${
-                            completionToast.nextMode === 'longBreak'
-                              ? '15m long break ready.'
-                              : '5m short break ready.'
-                          }`}
+                        ? `Egg is ready to hatch! ${breakHintFor(completionToast.nextMode)}`
+                        : `Applied -${completionToast.creditedMinutes}m to incubator. ${breakHintFor(completionToast.nextMode)}`}
                     </div>
                     {completionToast.eggReadyToHatch && (
                       <button
@@ -1022,7 +816,7 @@ export default function App() {
                         onClick={() => {
                           setCompletionToast(null);
                           setActiveTab('aquarium');
-                          handleHatch();
+                          void handleHatch();
                         }}
                         className="mt-2 px-2.5 py-1 rounded-lg bg-teal-400/20 hover:bg-teal-400/30 border border-teal-400/35 text-teal-100 font-medium cursor-pointer"
                       >
@@ -1109,13 +903,10 @@ export default function App() {
           {/* Collapsible Unified Music Player Bar & Source Drawer */}
           <MusicPlayerBar
             snapshot={musicSnapshot}
-            savedPlaylists={musicPrefs.savedYoutubePlaylists}
-            onSavePlaylist={handleSaveYouTubePlaylist}
-            onDeletePlaylist={handleDeleteYouTubePlaylist}
-            onProviderChanged={handleMusicProviderChanged}
+            music={music}
             onVolumeChanged={handleMusicVolumeChanged}
             onMuteToggled={handleMusicMuteToggled}
-            onFadeSettingsChanged={handleMusicFadeChanged}
+            onNotify={showNotice}
           />
 
           {/* Specimen Hatch Reveal Modal */}
@@ -1135,14 +926,8 @@ export default function App() {
             />
           )}
 
-          {/* LocalStorage -> Supabase Migration Modal */}
-          {legacySaveToMigrate && (
-            <MigrationModal
-              localSave={legacySaveToMigrate}
-              onImport={handleImportLegacySave}
-              onStartFresh={handleStartFresh}
-            />
-          )}
+          {/* Status / error toast (save failures, server rejections) */}
+          <NoticeToast notice={notice} onClose={dismissNotice} />
         </div>
       )}
     </div>

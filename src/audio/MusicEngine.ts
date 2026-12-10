@@ -1,3 +1,5 @@
+import { MediaSessionController } from './mediaSession';
+import { QueueTrack } from './playbackQueue';
 import { DefaultProvider } from './providers/DefaultProvider';
 import {
   CURATED_YOUTUBE_PRESETS,
@@ -6,15 +8,19 @@ import {
 } from './providers/YouTubeProvider';
 import {
   AudioProviderAdapter,
+  LoopMode,
   MusicProvider,
   ParsedYouTubeSource,
+  QueueInfo,
   TrackInfo,
 } from './types';
 
-export type { MusicProvider, TrackInfo };
+export type { LoopMode, MusicProvider, TrackInfo, QueueTrack };
 
 export interface FadeAbortSignal {
   aborted: boolean;
+  /** Set when the only thing that superseded this transition was a mute toggle. */
+  supersededByMute?: boolean;
 }
 
 function easeInOutQuad(t: number): number {
@@ -71,8 +77,18 @@ export interface MusicEngineSnapshot {
   muted: boolean;
   smoothFadeEnabled: boolean;
   fadeDurationMs: number;
+  loopMode: LoopMode;
+  isShuffled: boolean;
+  /** Shuffle only applies to YouTube queues (the OST already rotates randomly) */
+  shuffleAvailable: boolean;
+  queue: QueueInfo;
   youtubeError: string | null;
   hasStarted: boolean;
+}
+
+export interface PlayResult {
+  ok: boolean;
+  error?: string;
 }
 
 const SOURCE_SWITCH_FADE_MS = 1200;
@@ -82,12 +98,15 @@ const POLL_INTERVAL_MS = 500;
 class MusicEngine {
   private readonly defaultProvider = new DefaultProvider();
   private readonly youtubeProvider = new YouTubeProvider();
+  private readonly mediaSession = new MediaSessionController();
   private activeProviderId: MusicProvider = 'default';
 
   private masterVolume = 45; // 0-100
   private muted = false;
   private smoothFadeEnabled = true;
   private fadeDurationMs = 1500;
+  private loopMode: LoopMode = 'playlist';
+  private isShuffled = false;
   private hasStarted = false;
   private isTransitioning = false;
   private endingGuard = false;
@@ -103,14 +122,23 @@ class MusicEngine {
 
     this.defaultProvider.onEnded(() => {
       if (this.activeProviderId === 'default' && this.hasStarted && !this.isTransitioning) {
-        this.handleNaturalTrackEnd();
+        void this.handleNaturalTrackEnd();
       }
     });
 
     this.youtubeProvider.onEnded(() => {
       if (this.activeProviderId === 'youtube' && this.hasStarted && !this.isTransitioning) {
-        this.handleNaturalTrackEnd();
+        void this.handleNaturalTrackEnd();
       }
+    });
+
+    this.applyLoopAndShuffleToProviders();
+
+    this.mediaSession.registerHandlers({
+      play: () => void this.play(),
+      pause: () => void this.pause(),
+      previous: () => void this.previous(),
+      next: () => void this.next(),
     });
   }
 
@@ -132,13 +160,31 @@ class MusicEngine {
     return this.muted ? 0 : this.masterVolume;
   }
 
+  private applyLoopAndShuffleToProviders(): void {
+    this.defaultProvider.setLoopMode(this.loopMode);
+    this.youtubeProvider.setLoopMode(this.loopMode);
+    this.defaultProvider.setShuffle(this.isShuffled);
+    this.youtubeProvider.setShuffle(this.isShuffled);
+  }
+
   private beginTransition(): FadeAbortSignal {
     if (this.activeAbort) {
       this.activeAbort.aborted = true;
     }
     const signal: FadeAbortSignal = { aborted: false };
     this.activeAbort = signal;
+    // Any new transition supersedes a pending end-of-track auto-advance. Auto-advance paths
+    // re-arm the guard right after calling this, so an aborted crossfade (Pause / Mute / media
+    // key mid-fade) can never leave the guard stuck and silently stop the playlist.
+    this.endingGuard = false;
     return signal;
+  }
+
+  private endTransition(signal: FadeAbortSignal, resetEndingGuard = false): void {
+    if (signal.aborted) return;
+    this.isTransitioning = false;
+    if (resetEndingGuard) this.endingGuard = false;
+    this.emit();
   }
 
   private ensurePoller(): void {
@@ -152,27 +198,26 @@ class MusicEngine {
     const active = this.getActiveProvider();
     const info = active.getTrackInfo();
     const playing = active.isPlaying();
+    const remaining = info.durationSec - info.currentTimeSec;
 
-    // Reset ending guard once we're safely back near the start of a track
-    if (info.durationSec > 0 && info.durationSec - info.currentTimeSec > 4) {
+    // Reset ending guard once we're safely back away from the end of a track
+    if (info.durationSec > 0 && remaining > 4) {
       this.endingGuard = false;
     }
 
-    // Track-to-track smooth transition when within 2.5s of ending
+    // Smooth crossfade into the next track ~2.5s before the end — unless the loop mode says
+    // to stop at the end, in which case the track simply finishes.
     if (
       this.hasStarted &&
       playing &&
       !this.isTransitioning &&
       !this.endingGuard &&
       info.durationSec > 10 &&
-      info.durationSec - info.currentTimeSec <= TRACK_END_THRESHOLD_SEC &&
-      info.durationSec - info.currentTimeSec > 0
+      remaining <= TRACK_END_THRESHOLD_SEC &&
+      remaining > 0 &&
+      active.peekAutoAdvance() !== 'stop'
     ) {
-      // Only auto-advance YouTube if it's a playlist (single live streams/videos have duration 0 or replay cleanly)
-      if (this.activeProviderId === 'default' || active.hasPlaylist()) {
-        this.endingGuard = true;
-        void this.next();
-      }
+      void this.advance(true);
     }
 
     this.emit();
@@ -180,34 +225,81 @@ class MusicEngine {
 
   private async handleNaturalTrackEnd(): Promise<void> {
     if (this.endingGuard) return;
-    this.endingGuard = true;
+    const active = this.getActiveProvider();
+    if (active.peekAutoAdvance() === 'stop') {
+      // Loop off and nothing left: stay stopped.
+      this.emit();
+      return;
+    }
 
     const signal = this.beginTransition();
+    this.endingGuard = true;
+    this.isTransitioning = true;
+    this.emit();
+
+    try {
+      const fadeMs = this.smoothFadeEnabled ? this.fadeDurationMs : 0;
+      active.setVolume(0);
+      const continued = await active.next(true);
+      if (signal.aborted || !continued) return;
+
+      await fadeVolume(
+        () => active.getVolume(),
+        (v) => active.setVolume(v),
+        this.getEffectiveVolume(),
+        fadeMs,
+        signal
+      );
+    } finally {
+      this.endTransition(signal, true);
+    }
+  }
+
+  /** Fade out → move to next/replay/previous → fade in. */
+  private async advance(auto: boolean, direction: 'next' | 'previous' = 'next'): Promise<void> {
+    this.hasStarted = true;
+    const signal = this.beginTransition();
+    if (auto) this.endingGuard = true;
     this.isTransitioning = true;
     this.emit();
 
     try {
       const active = this.getActiveProvider();
-      const targetVol = this.getEffectiveVolume();
       const fadeMs = this.smoothFadeEnabled ? this.fadeDurationMs : 0;
 
+      if (active.isPlaying() && active.getVolume() > 0) {
+        await fadeVolume(
+          () => active.getVolume(),
+          (v) => active.setVolume(v),
+          0,
+          Math.min(fadeMs, direction === 'next' ? 1200 : 1000),
+          signal
+        );
+        if (signal.aborted) return;
+      }
+
       active.setVolume(0);
-      await active.next();
+      if (direction === 'previous') {
+        await active.previous();
+      } else {
+        const continued = await active.next(auto);
+        if (!continued) {
+          // Nothing to play: restore volume so a later Play is audible.
+          active.setVolume(this.getEffectiveVolume());
+          return;
+        }
+      }
       if (signal.aborted) return;
 
       await fadeVolume(
         () => active.getVolume(),
         (v) => active.setVolume(v),
-        targetVol,
+        this.getEffectiveVolume(),
         fadeMs,
         signal
       );
     } finally {
-      if (!signal.aborted) {
-        this.isTransitioning = false;
-        this.endingGuard = false;
-        this.emit();
-      }
+      this.endTransition(signal, true);
     }
   }
 
@@ -226,6 +318,10 @@ class MusicEngine {
       muted: this.muted,
       smoothFadeEnabled: this.smoothFadeEnabled,
       fadeDurationMs: this.fadeDurationMs,
+      loopMode: this.loopMode,
+      isShuffled: this.isShuffled,
+      shuffleAvailable: active.supportsShuffle(),
+      queue: active.getQueueInfo(),
       youtubeError: this.youtubeProvider.getLastError(),
       hasStarted: this.hasStarted,
     };
@@ -239,11 +335,25 @@ class MusicEngine {
 
   private emit(): void {
     const snap = this.getSnapshot();
+    this.syncMediaSession(snap);
     for (const cb of this.listeners) cb(snap);
   }
 
+  private syncMediaSession(snap: MusicEngineSnapshot): void {
+    if (!this.hasStarted) return;
+    this.mediaSession.update(
+      {
+        title: snap.track.title,
+        artist: snap.track.artist,
+        artwork: snap.track.artwork,
+      },
+      snap.isPlaying
+    );
+    this.mediaSession.setKeepAlive(snap.activeProvider === 'youtube' && snap.isPlaying);
+  }
+
   /**
-   * Hydrates persisted preferences (from Supabase profiles.music_preferences or local prefs).
+   * Hydrates persisted preferences (from Supabase user_settings or local prefs).
    */
   public applyPreferences(opts: {
     preferredProvider?: MusicProvider;
@@ -251,6 +361,8 @@ class MusicEngine {
     muted?: boolean;
     fadeDurationMs?: number;
     smoothFadeEnabled?: boolean;
+    loopMode?: LoopMode;
+    isShuffled?: boolean;
   }): void {
     if (typeof opts.masterVolume === 'number' && Number.isFinite(opts.masterVolume)) {
       this.masterVolume = Math.max(0, Math.min(100, Math.round(opts.masterVolume)));
@@ -264,6 +376,13 @@ class MusicEngine {
     if (typeof opts.smoothFadeEnabled === 'boolean') {
       this.smoothFadeEnabled = opts.smoothFadeEnabled;
     }
+    if (opts.loopMode) {
+      this.loopMode = opts.loopMode;
+    }
+    if (typeof opts.isShuffled === 'boolean') {
+      this.isShuffled = opts.isShuffled;
+    }
+    this.applyLoopAndShuffleToProviders();
     if (opts.preferredProvider && !this.hasStarted) {
       this.activeProviderId = opts.preferredProvider;
     }
@@ -275,7 +394,7 @@ class MusicEngine {
   }
 
   /**
-   * Called from "Click to Start" user gesture — unlocks Web Audio, plays water chime,
+   * Called from the Title Screen user gesture — unlocks Web Audio, plays the water chime,
    * and smoothly fades in the active audio source.
    */
   public async unlockAndStart(): Promise<void> {
@@ -314,11 +433,10 @@ class MusicEngine {
         fadeMs,
         signal
       );
+    } catch {
+      // Provider failed to start (e.g. YouTube API blocked): stay silent but usable
     } finally {
-      if (!signal.aborted) {
-        this.isTransitioning = false;
-        this.emit();
-      }
+      this.endTransition(signal);
     }
   }
 
@@ -350,11 +468,10 @@ class MusicEngine {
         fadeMs,
         signal
       );
+    } catch {
+      // Ignore provider start failures; the snapshot exposes youtubeError
     } finally {
-      if (!signal.aborted) {
-        this.isTransitioning = false;
-        this.emit();
-      }
+      this.endTransition(signal);
     }
   }
 
@@ -377,11 +494,10 @@ class MusicEngine {
       if (signal.aborted) return;
 
       active.pause();
+      // Restore the provider's level so resuming outside the engine isn't silent
+      active.setVolume(this.getEffectiveVolume());
     } finally {
-      if (!signal.aborted) {
-        this.isTransitioning = false;
-        this.emit();
-      }
+      this.endTransition(signal);
     }
   }
 
@@ -394,7 +510,7 @@ class MusicEngine {
   }
 
   /**
-   * Switches between Default OST and YouTube with smooth 1200ms fade-out -> pause -> fade-in.
+   * Switches between Default OST and YouTube with smooth fade-out -> pause -> fade-in.
    */
   public async switchProvider(nextProviderId: MusicProvider): Promise<void> {
     this.hasStarted = true;
@@ -409,211 +525,182 @@ class MusicEngine {
 
     const signal = this.beginTransition();
     this.isTransitioning = true;
-    this.endingGuard = false;
     this.emit();
 
     try {
-      const outgoing = this.getProvider(this.activeProviderId);
       const incoming = this.getProvider(nextProviderId);
-      const fadeMs = this.smoothFadeEnabled
-        ? Math.max(SOURCE_SWITCH_FADE_MS, Math.min(this.fadeDurationMs, 3000))
-        : 0;
+      await this.fadeOutAndPauseActive(signal);
+      if (signal.aborted) return;
 
-      // 1. Fade out active provider to 0, then pause
-      if (outgoing.isPlaying() && outgoing.getVolume() > 0) {
-        await fadeVolume(
-          () => outgoing.getVolume(),
-          (v) => outgoing.setVolume(v),
-          0,
-          this.smoothFadeEnabled ? SOURCE_SWITCH_FADE_MS : 0,
-          signal
-        );
-        if (signal.aborted) return;
-      }
-      outgoing.setVolume(0);
-      outgoing.pause();
-
-      // 2. Switch pointer, start incoming at volume 0, fade up to masterVolume
       this.activeProviderId = nextProviderId;
       this.emit();
 
       incoming.setVolume(0);
       await incoming.play();
       if (signal.aborted) return;
-
-      await fadeVolume(
-        () => incoming.getVolume(),
-        (v) => incoming.setVolume(v),
-        this.getEffectiveVolume(),
-        fadeMs,
-        signal
-      );
+      await this.fadeInActive(signal);
+    } catch {
+      // Ignore provider start failures
     } finally {
-      if (!signal.aborted) {
-        this.isTransitioning = false;
-        this.emit();
-      }
+      this.endTransition(signal);
     }
   }
 
-  /**
-   * Loads and plays a YouTube / YouTube Music URL or preset with smooth cross-provider fade.
-   */
-  public async playYouTubeUrl(
-    rawUrl: string,
-    label?: string
-  ): Promise<{ ok: boolean; error?: string; parsed?: ParsedYouTubeSource }> {
-    const parsed = parseYouTubeUrl(rawUrl);
-    if (!parsed) {
-      return {
-        ok: false,
-        error:
-          'Please paste a valid YouTube or YouTube Music video/playlist link.',
-      };
+  private async fadeOutAndPauseActive(signal: FadeAbortSignal): Promise<void> {
+    const outgoing = this.getActiveProvider();
+    if (outgoing.isPlaying() && outgoing.getVolume() > 0) {
+      await fadeVolume(
+        () => outgoing.getVolume(),
+        (v) => outgoing.setVolume(v),
+        0,
+        this.smoothFadeEnabled ? SOURCE_SWITCH_FADE_MS : 0,
+        signal
+      );
+      if (signal.aborted) return;
     }
+    outgoing.setVolume(0);
+    outgoing.pause();
+  }
 
+  private async fadeInActive(signal: FadeAbortSignal): Promise<void> {
+    const active = this.getActiveProvider();
+    const fadeInMs = this.smoothFadeEnabled
+      ? Math.max(SOURCE_SWITCH_FADE_MS, Math.min(this.fadeDurationMs, 3000))
+      : 0;
+    await fadeVolume(
+      () => active.getVolume(),
+      (v) => active.setVolume(v),
+      this.getEffectiveVolume(),
+      fadeInMs,
+      signal
+    );
+  }
+
+  /** Shared flow for anything that starts YouTube playback: fade out → load → fade in. */
+  private async startYouTube(
+    load: (shouldAbort: () => boolean) => Promise<void>
+  ): Promise<PlayResult> {
     this.hasStarted = true;
     this.ensurePoller();
 
     const signal = this.beginTransition();
     this.isTransitioning = true;
-    this.endingGuard = false;
     this.emit();
 
+    // Pause / source switch / another play cancels this start; a mute toggle does not.
+    const cancelled = () => signal.aborted && !signal.supersededByMute;
+
     try {
-      const outgoing = this.getActiveProvider();
-      const fadeOutMs = this.smoothFadeEnabled ? SOURCE_SWITCH_FADE_MS : 0;
-
-      if (outgoing.isPlaying() && outgoing.getVolume() > 0) {
-        await fadeVolume(
-          () => outgoing.getVolume(),
-          (v) => outgoing.setVolume(v),
-          0,
-          fadeOutMs,
-          signal
-        );
-        if (signal.aborted) return { ok: false };
-      }
-
-      if (this.activeProviderId !== 'youtube') {
+      await this.fadeOutAndPauseActive(signal);
+      if (cancelled()) return { ok: false };
+      if (signal.aborted) {
+        // Mute interrupted the fade-out before the outgoing source was paused
+        const outgoing = this.getActiveProvider();
         outgoing.setVolume(0);
         outgoing.pause();
-        this.activeProviderId = 'youtube';
       }
 
+      this.activeProviderId = 'youtube';
       this.youtubeProvider.setVolume(0);
-      await this.youtubeProvider.loadSource(parsed, label);
-      if (signal.aborted) return { ok: false };
-
+      // The provider checks this before starting playback, so pressing Pause (or switching
+      // source) while a slow playlist resolves never lets the music start afterwards.
+      await load(cancelled);
+      if (cancelled()) return { ok: false };
       this.emit();
 
-      const fadeInMs = this.smoothFadeEnabled
-        ? Math.max(SOURCE_SWITCH_FADE_MS, Math.min(this.fadeDurationMs, 3000))
-        : 0;
-
-      await fadeVolume(
-        () => this.youtubeProvider.getVolume(),
-        (v) => this.youtubeProvider.setVolume(v),
-        this.getEffectiveVolume(),
-        fadeInMs,
-        signal
-      );
-
-      return { ok: true, parsed };
-    } catch (err) {
-      return {
-        ok: false,
-        error:
-          err instanceof Error ? err.message : 'Unable to load YouTube source.',
-      };
-    } finally {
-      if (!signal.aborted) {
+      if (signal.aborted) {
+        // Muted / unmuted mid-load: jump straight to the current target level
+        this.youtubeProvider.setVolume(this.getEffectiveVolume());
         this.isTransitioning = false;
         this.emit();
+        return { ok: true };
       }
+      await this.fadeInActive(signal);
+      return { ok: true };
+    } catch (err) {
+      // Make sure a failed load doesn't leave the player muted
+      this.youtubeProvider.setVolume(this.getEffectiveVolume());
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to load YouTube source.',
+      };
+    } finally {
+      this.endTransition(signal);
+    }
+  }
+
+  /**
+   * Loads and plays a YouTube / YouTube Music URL (video or native playlist).
+   */
+  public async playYouTubeUrl(
+    rawUrl: string,
+    label?: string
+  ): Promise<PlayResult & { parsed?: ParsedYouTubeSource }> {
+    const parsed = parseYouTubeUrl(rawUrl);
+    if (!parsed) {
+      return {
+        ok: false,
+        error: 'Please paste a valid YouTube or YouTube Music video/playlist link.',
+      };
+    }
+    const res = await this.startYouTube((shouldAbort) =>
+      this.youtubeProvider.loadSource(parsed, label, this.isShuffled, shouldAbort)
+    );
+    return { ...res, parsed };
+  }
+
+  /**
+   * Plays an explicit track list: a custom playlist (sourceId = playlist id),
+   * or a single search result (sourceId = null).
+   */
+  public async playQueue(
+    tracks: QueueTrack[],
+    startIndex = 0,
+    sourceId: string | null = null,
+    label?: string
+  ): Promise<PlayResult> {
+    if (tracks.length === 0) {
+      return { ok: false, error: 'This playlist is empty. Add some tracks first.' };
+    }
+    return this.startYouTube((shouldAbort) =>
+      this.youtubeProvider.playQueue(
+        tracks,
+        startIndex,
+        sourceId,
+        this.isShuffled,
+        label,
+        shouldAbort
+      )
+    );
+  }
+
+  /** Call after editing a custom playlist so a live queue reflects the change. */
+  public syncPlaylist(sourceId: string, tracks: QueueTrack[] | null): void {
+    if (tracks === null) {
+      this.youtubeProvider.detachQueueSource(sourceId);
+    } else {
+      this.youtubeProvider.syncQueue(sourceId, tracks);
     }
   }
 
   public async next(): Promise<void> {
-    this.hasStarted = true;
-    const signal = this.beginTransition();
-    this.isTransitioning = true;
-    this.emit();
-
-    try {
-      const active = this.getActiveProvider();
-      const fadeMs = this.smoothFadeEnabled ? this.fadeDurationMs : 0;
-
-      if (active.isPlaying() && active.getVolume() > 0) {
-        await fadeVolume(
-          () => active.getVolume(),
-          (v) => active.setVolume(v),
-          0,
-          Math.min(fadeMs, 1200),
-          signal
-        );
-        if (signal.aborted) return;
-      }
-
-      active.setVolume(0);
-      await active.next();
-      if (signal.aborted) return;
-
-      await fadeVolume(
-        () => active.getVolume(),
-        (v) => active.setVolume(v),
-        this.getEffectiveVolume(),
-        fadeMs,
-        signal
-      );
-    } finally {
-      if (!signal.aborted) {
-        this.isTransitioning = false;
-        this.endingGuard = false;
-        this.emit();
-      }
-    }
+    await this.advance(false, 'next');
   }
 
   public async previous(): Promise<void> {
-    this.hasStarted = true;
-    const signal = this.beginTransition();
-    this.isTransitioning = true;
+    await this.advance(false, 'previous');
+  }
+
+  public setLoopMode(mode: LoopMode): void {
+    this.loopMode = mode;
+    this.applyLoopAndShuffleToProviders();
     this.emit();
+  }
 
-    try {
-      const active = this.getActiveProvider();
-      const fadeMs = this.smoothFadeEnabled ? this.fadeDurationMs : 0;
-
-      if (active.isPlaying() && active.getVolume() > 0) {
-        await fadeVolume(
-          () => active.getVolume(),
-          (v) => active.setVolume(v),
-          0,
-          Math.min(fadeMs, 1000),
-          signal
-        );
-        if (signal.aborted) return;
-      }
-
-      active.setVolume(0);
-      await active.previous();
-      if (signal.aborted) return;
-
-      await fadeVolume(
-        () => active.getVolume(),
-        (v) => active.setVolume(v),
-        this.getEffectiveVolume(),
-        fadeMs,
-        signal
-      );
-    } finally {
-      if (!signal.aborted) {
-        this.isTransitioning = false;
-        this.endingGuard = false;
-        this.emit();
-      }
-    }
+  public setShuffle(on: boolean): void {
+    this.isShuffled = on;
+    this.applyLoopAndShuffleToProviders();
+    this.emit();
   }
 
   public setMasterVolume(vol: number): void {
@@ -634,6 +721,9 @@ class MusicEngine {
   public async setMuted(muted: boolean): Promise<void> {
     this.muted = muted;
     if (this.hasStarted && this.getActiveProvider().isPlaying()) {
+      // A mute toggle must not cancel a track that is still loading: mark the superseded
+      // transition so startYouTube still starts playback (the mute fade sets the level).
+      if (this.activeAbort && !this.activeAbort.aborted) this.activeAbort.supersededByMute = true;
       const signal = this.beginTransition();
       const active = this.getActiveProvider();
       const fadeMs = this.smoothFadeEnabled ? 350 : 0;
@@ -644,14 +734,11 @@ class MusicEngine {
         fadeMs,
         signal
       );
+      if (!signal.aborted) this.isTransitioning = false;
     } else {
       this.getActiveProvider().setVolume(this.getEffectiveVolume());
     }
     this.emit();
-  }
-
-  public toggleMute(): void {
-    void this.setMuted(!this.muted);
   }
 
   public setSmoothFadeEnabled(enabled: boolean): void {
@@ -665,7 +752,6 @@ class MusicEngine {
   }
 
   public async stopAll(): Promise<void> {
-    this.hasStarted = false;
     const signal = this.beginTransition();
     this.isTransitioning = true;
     this.emit();
@@ -685,12 +771,22 @@ class MusicEngine {
       this.defaultProvider.pause();
       this.youtubeProvider.setVolume(0);
       this.youtubeProvider.pause();
+      this.mediaSession.setKeepAlive(false);
     } finally {
-      if (!signal.aborted) {
-        this.isTransitioning = false;
-        this.emit();
-      }
+      this.hasStarted = false;
+      this.endTransition(signal);
     }
+  }
+
+  /**
+   * Stops everything and forgets the signed-in user's queue / now-playing info, so the next
+   * account on a shared device never resumes (or sees) the previous user's playlist.
+   */
+  public async resetForSignOut(): Promise<void> {
+    await this.stopAll();
+    this.youtubeProvider.resetSession();
+    this.activeProviderId = 'default';
+    this.emit();
   }
 
   // --- Synthesized Web Audio SFX (Start Chime & Pomodoro Completion Chime) ---

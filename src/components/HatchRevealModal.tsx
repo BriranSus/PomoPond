@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Egg, Sparkles, X } from 'lucide-react';
+import { Egg, X } from 'lucide-react';
 import { HatchResult, RARITY_META, SUB_RARITY_LABELS } from '../types';
 import { FishIllustration } from './FishIllustration';
 
@@ -73,7 +73,6 @@ export const HatchRevealModal: React.FC<HatchRevealModalProps> = ({
               </span>
               {isNewDiscovery && (
                 <span className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-400/15 border border-teal-400/30 text-[11px] font-medium text-teal-200">
-                  <Sparkles className="w-3 h-3" />
                   New
                 </span>
               )}

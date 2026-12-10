@@ -1,9 +1,15 @@
+import { isValidVideoId, youTubeThumbnail } from '../musicPreferences';
+import { PlaybackQueue, QueueTrack } from '../playbackQueue';
 import {
+  AdvanceAction,
   AudioProviderAdapter,
+  LoopMode,
   ParsedYouTubeSource,
+  QueueInfo,
   TrackInfo,
   YouTubePreset,
 } from '../types';
+import { fetchYouTubePlaylistItems, isYouTubeSearchConfigured } from '../youtubeSearch';
 
 export const CURATED_YOUTUBE_PRESETS: YouTubePreset[] = [
   {
@@ -120,6 +126,7 @@ interface YTPlayerInstance {
     index?: number;
   }): void;
   setVolume(vol: number): void;
+  seekTo(seconds: number, allowSeekAhead: boolean): void;
   getVolume(): number;
   mute(): void;
   unMute(): void;
@@ -127,7 +134,8 @@ interface YTPlayerInstance {
   getDuration(): number;
   getCurrentTime(): number;
   getPlaylist?(): string[] | null;
-  getVideoData?(): { title?: string; video_id?: string };
+  getVideoData?(): { title?: string; video_id?: string; author?: string };
+  getIframe?(): HTMLIFrameElement | null;
   destroy(): void;
 }
 
@@ -203,17 +211,41 @@ function loadYouTubeIframeApi(): Promise<YTGlobal> {
   return ytApiPromise;
 }
 
+const PLAYLIST_RESOLVE_TIMEOUT_MS = 8000;
+const RESTART_THRESHOLD_SEC = 3;
+
+let adHocKeyCounter = 0;
+function makeAdHocKey(videoId: string): string {
+  adHocKeyCounter += 1;
+  return `adhoc-${adHocKeyCounter}-${videoId}`;
+}
+
+/** Lets the engine cancel a slow load (e.g. the user pressed Pause while a playlist resolved). */
+export type ShouldAbort = () => boolean;
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
 export class YouTubeProvider implements AudioProviderAdapter {
   public readonly id = 'youtube' as const;
 
   private containerEl: HTMLElement | null = null;
   private player: YTPlayerInstance | null = null;
   private initPromise: Promise<YTPlayerInstance> | null = null;
+  /** Bumped whenever the player is released, so a stale onReady can't resurrect it. */
+  private playerGeneration = 0;
+  private lastResolvedListId: string | null = null;
+  /** A loadVideoById was issued and no state event has arrived yet. */
+  private loadPending = false;
   private volume = 45; // 0-100
   private playerState = -1;
-  private currentSource: ParsedYouTubeSource | null = null;
   private fallbackTitle = 'YouTube / YT Music';
   private lastError: string | null = null;
+  private loopMode: LoopMode = 'playlist';
+  private consecutiveErrors = 0;
+  private loadToken = 0;
+  private readonly queue = new PlaybackQueue();
   private endedListeners = new Set<() => void>();
   private stateListeners = new Set<() => void>();
 
@@ -221,15 +253,61 @@ export class YouTubeProvider implements AudioProviderAdapter {
    * Registers the 200x200px container element where the compliant YT.Player embeds.
    */
   public attachContainer(el: HTMLElement | null): void {
+    if (el === this.containerEl) return;
     this.containerEl = el;
+    if (!el) {
+      // The host element is being unmounted (e.g. sign-out): the iframe goes with it, so drop
+      // the player and let the next play create a fresh one.
+      this.releasePlayer();
+      return;
+    }
+    // A player created before the visible host mounted lives in the off-screen fallback node:
+    // recreate it inside the real container unless it is busy playing/buffering.
+    const iframe = this.getPlayerIframe();
+    if (
+      iframe &&
+      !el.contains(iframe) &&
+      !this.loadPending &&
+      this.playerState !== 1 &&
+      this.playerState !== 3
+    ) {
+      this.releasePlayer();
+    }
+  }
+
+  private getPlayerIframe(): HTMLIFrameElement | null {
+    try {
+      return this.player?.getIframe?.() ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Destroys the current YT.Player (listeners registered by the engine are kept). */
+  private releasePlayer(): void {
+    this.playerGeneration += 1;
+    const player = this.player;
+    this.player = null;
+    this.initPromise = null;
+    this.playerState = -1;
+    this.lastResolvedListId = null;
+    this.loadPending = false;
+    if (player) {
+      try {
+        const iframe = player.getIframe?.();
+        player.destroy();
+        // Remove the off-screen fallback mount node, if that's where it lived
+        const host = iframe?.parentElement;
+        if (host && host.dataset.pomopondYtFallback === '1') host.remove();
+      } catch {
+        // Ignore
+      }
+    }
+    this.emitState();
   }
 
   public getLastError(): string | null {
     return this.lastError;
-  }
-
-  public getCurrentSource(): ParsedYouTubeSource | null {
-    return this.currentSource;
   }
 
   private emitState(): void {
@@ -237,9 +315,15 @@ export class YouTubeProvider implements AudioProviderAdapter {
   }
 
   private async ensurePlayer(): Promise<YTPlayerInstance> {
-    if (this.player) return this.player;
+    if (this.player) {
+      const iframe = this.getPlayerIframe();
+      // The host element was removed from the DOM: this player can never play again.
+      if (iframe && !iframe.isConnected) this.releasePlayer();
+      else return this.player;
+    }
     if (this.initPromise) return this.initPromise;
 
+    const generation = this.playerGeneration;
     this.initPromise = (async () => {
       const YT = await loadYouTubeIframeApi();
 
@@ -253,22 +337,22 @@ export class YouTubeProvider implements AudioProviderAdapter {
         this.containerEl.appendChild(mountNode);
       } else {
         mountNode = document.createElement('div');
-        mountNode.style.width = '200px';
-        mountNode.style.height = '200px';
-        mountNode.style.position = 'fixed';
-        mountNode.style.left = '-9999px';
-        mountNode.style.top = '-9999px';
-        document.body.appendChild(mountNode);
+        // YT.Player replaces mountNode with its iframe, so position the wrapper off-screen
+        const fallbackHost = document.createElement('div');
+        fallbackHost.style.width = '200px';
+        fallbackHost.style.height = '200px';
+        fallbackHost.style.position = 'fixed';
+        fallbackHost.style.left = '-9999px';
+        fallbackHost.style.top = '-9999px';
+        fallbackHost.dataset.pomopondYtFallback = '1';
+        fallbackHost.appendChild(mountNode);
+        document.body.appendChild(fallbackHost);
       }
 
-      const initialVideoId =
-        this.currentSource?.videoId || CURATED_YOUTUBE_PRESETS[0].videoId;
-
       return await new Promise<YTPlayerInstance>((resolve) => {
-        const instance = new YT.Player(mountNode, {
+        new YT.Player(mountNode, {
           width: 200,
           height: 200,
-          videoId: initialVideoId,
           playerVars: {
             autoplay: 0,
             controls: 1,
@@ -279,17 +363,29 @@ export class YouTubeProvider implements AudioProviderAdapter {
           },
           events: {
             onReady: (ev) => {
+              if (generation !== this.playerGeneration) {
+                // Released while booting (host unmounted): discard this instance.
+                try {
+                  ev.target.destroy();
+                } catch {
+                  // Ignore
+                }
+                resolve(ev.target);
+                return;
+              }
               this.player = ev.target;
-              ev.target.setVolume(Math.round(this.volume));
-              if (this.volume <= 0) ev.target.mute();
-              else ev.target.unMute();
+              this.applyVolumeToPlayer(ev.target);
               this.emitState();
               resolve(ev.target);
             },
             onStateChange: (ev) => {
+              if (generation !== this.playerGeneration) return;
               this.playerState = ev.data;
+              this.loadPending = false;
               if (ev.data === 1) {
                 this.lastError = null;
+                this.consecutiveErrors = 0;
+                this.learnCurrentTrackMeta();
               }
               this.emitState();
               // 0 === YT.PlayerState.ENDED
@@ -298,21 +394,12 @@ export class YouTubeProvider implements AudioProviderAdapter {
               }
             },
             onError: (ev) => {
-              const code = ev.data;
-              if (code === 101 || code === 150) {
-                this.lastError =
-                  'This YouTube track does not allow embedded playback. Try another link or preset.';
-              } else if (code === 100) {
-                this.lastError = 'YouTube video or playlist not found or private.';
-              } else {
-                this.lastError = 'Unable to play this YouTube link.';
-              }
-              this.emitState();
+              if (generation !== this.playerGeneration) return;
+              this.loadPending = false;
+              this.handlePlayerError(ev.data);
             },
           },
         });
-
-        this.player = instance;
       });
     })();
 
@@ -324,45 +411,238 @@ export class YouTubeProvider implements AudioProviderAdapter {
     }
   }
 
+  private applyVolumeToPlayer(player: YTPlayerInstance): void {
+    try {
+      player.setVolume(Math.round(this.volume));
+      if (this.volume <= 0) player.mute();
+      else player.unMute();
+    } catch {
+      // Ignore while initializing
+    }
+  }
+
+  private handlePlayerError(code: number): void {
+    if (code === 101 || code === 150) {
+      this.lastError = 'This YouTube video does not allow embedded playback.';
+    } else if (code === 100) {
+      this.lastError = 'YouTube video not found or private.';
+    } else {
+      this.lastError = 'Unable to play this YouTube video.';
+    }
+    this.consecutiveErrors += 1;
+    this.emitState();
+
+    // Skip unplayable entries inside a queue, but never loop forever over broken tracks.
+    if (this.queue.length > 1 && this.consecutiveErrors < this.queue.length) {
+      const loopForSkip: LoopMode = this.loopMode === 'one' ? 'playlist' : this.loopMode;
+      if (this.queue.peekAdvance(loopForSkip, true) === 'stop') return;
+      const nextTrack = this.queue.advance(loopForSkip, true);
+      if (nextTrack) {
+        this.lastError = `${this.lastError} Skipped to the next track.`;
+        void this.loadTrack(nextTrack);
+      }
+    }
+  }
+
+  /** Fills in title/channel for queue entries that were added without metadata. */
+  private learnCurrentTrackMeta(): void {
+    const current = this.queue.current();
+    if (!current || !this.player) return;
+    try {
+      const data = this.player.getVideoData?.();
+      if (!data || (data.video_id && data.video_id !== current.videoId)) return;
+      const meta: Partial<Pick<QueueTrack, 'title' | 'channel'>> = {};
+      if (!current.title && data.title?.trim()) meta.title = data.title.trim();
+      if (!current.channel && data.author?.trim()) meta.channel = data.author.trim();
+      if (meta.title || meta.channel) this.queue.updateTrackMeta(current.key, meta);
+    } catch {
+      // Ignore while the player boots
+    }
+  }
+
+  private async loadTrack(track: QueueTrack, shouldAbort?: ShouldAbort): Promise<void> {
+    const token = this.loadToken;
+    const player = await this.ensurePlayer();
+    if (token !== this.loadToken) return; // superseded by a newer load
+    this.applyVolumeToPlayer(player);
+    if (shouldAbort?.()) {
+      // Cancelled while loading (Pause / source switch): cue it silently instead of playing.
+      player.cueVideoById(track.videoId);
+    } else {
+      player.loadVideoById(track.videoId);
+      this.loadPending = true;
+    }
+    this.emitState();
+  }
+
+  private async restartCurrent(): Promise<void> {
+    const player = await this.ensurePlayer();
+    try {
+      player.seekTo(0, true);
+      player.playVideo();
+    } catch {
+      // Ignore
+    }
+    this.emitState();
+  }
+
+  /** Plays an explicit list of tracks (custom playlist, search result, single video). */
+  public async playQueue(
+    tracks: QueueTrack[],
+    startIndex: number,
+    sourceId: string | null,
+    shuffled: boolean,
+    label?: string,
+    shouldAbort?: ShouldAbort
+  ): Promise<void> {
+    this.loadToken += 1;
+    this.lastError = null;
+    this.consecutiveErrors = 0;
+    if (label) this.fallbackTitle = label;
+    const first = this.queue.load(tracks, startIndex, shuffled, sourceId);
+    if (!first) {
+      throw new Error('This playlist is empty. Add some tracks first.');
+    }
+    await this.loadTrack(first, shouldAbort);
+  }
+
+  /** Keeps the live queue in sync after the active custom playlist is edited. */
+  public syncQueue(sourceId: string, tracks: QueueTrack[]): void {
+    if (this.queue.getSourceId() !== sourceId) return;
+    this.queue.replaceTracks(tracks);
+    this.emitState();
+  }
+
+  /** Detaches the live queue from a custom playlist that was deleted. */
+  public detachQueueSource(sourceId: string): void {
+    if (this.queue.getSourceId() !== sourceId) return;
+    this.queue.replaceTracks([]);
+    this.emitState();
+  }
+
+  /**
+   * Loads a pasted URL. Native YouTube playlists are converted into our own queue so that
+   * loop / shuffle / media keys behave the same everywhere.
+   */
   public async loadSource(
     source: ParsedYouTubeSource,
-    label?: string
+    label: string | undefined,
+    shuffled: boolean,
+    shouldAbort?: ShouldAbort
   ): Promise<void> {
-    this.currentSource = source;
+    const token = ++this.loadToken;
     this.lastError = null;
-    if (label) this.fallbackTitle = label;
-
-    const player = await this.ensurePlayer();
-    player.setVolume(Math.round(this.volume));
-    if (this.volume <= 0) player.mute();
-    else player.unMute();
+    this.consecutiveErrors = 0;
+    this.fallbackTitle = label || 'YouTube / YT Music';
 
     if (source.listId) {
-      player.loadPlaylist({
-        listType: 'playlist',
-        list: source.listId,
-      });
-    } else if (source.videoId) {
-      player.loadVideoById(source.videoId);
+      const tracks = await this.resolveNativePlaylist(source.listId, token);
+      if (token !== this.loadToken || shouldAbort?.()) return;
+      if (tracks.length === 0) {
+        if (!source.videoId) {
+          throw new Error('Could not load this YouTube playlist (it may be private or empty).');
+        }
+      } else {
+        const startIndex = source.videoId
+          ? Math.max(0, tracks.findIndex((t) => t.videoId === source.videoId))
+          : 0;
+        await this.playQueue(tracks, startIndex, null, shuffled, label, shouldAbort);
+        return;
+      }
     }
 
-    this.emitState();
+    if (source.videoId) {
+      await this.playQueue(
+        [{ key: makeAdHocKey(source.videoId), videoId: source.videoId, title: label ?? '' }],
+        0,
+        null,
+        shuffled,
+        label,
+        shouldAbort
+      );
+      return;
+    }
+    throw new Error('Please paste a valid YouTube or YouTube Music video/playlist link.');
+  }
+
+  private async resolveNativePlaylist(listId: string, token: number): Promise<QueueTrack[]> {
+    // 1) Free path: let the IFrame player resolve the playlist's video ids.
+    try {
+      const player = await this.ensurePlayer();
+      // Ids of a previously cued list may linger briefly; ignore them unless it's the same list.
+      const previousIds =
+        this.lastResolvedListId !== listId ? (player.getPlaylist?.() ?? null) : null;
+      const stalePrefix = previousIds && previousIds.length > 0 ? previousIds.join(',') : null;
+      player.cuePlaylist({ listType: 'playlist', list: listId });
+      const deadline = Date.now() + PLAYLIST_RESOLVE_TIMEOUT_MS;
+      while (Date.now() < deadline && token === this.loadToken) {
+        const ids = player.getPlaylist?.();
+        if (Array.isArray(ids) && ids.length > 0 && ids.join(',') !== stalePrefix) {
+          this.lastResolvedListId = listId;
+          return ids
+            .filter((id) => isValidVideoId(id))
+            .map((videoId, i) => ({ key: `list-${listId}-${i}`, videoId, title: '' }));
+        }
+        await wait(250);
+      }
+    } catch {
+      // fall through to the Data API
+    }
+    if (token !== this.loadToken) return [];
+
+    // 2) Fallback: YouTube Data API (1 quota unit per 50 items) when configured.
+    if (isYouTubeSearchConfigured()) {
+      try {
+        const items = await fetchYouTubePlaylistItems(listId);
+        return items.map((item, i) => ({
+          key: `list-${listId}-${i}`,
+          videoId: item.videoId,
+          title: item.title,
+          channel: item.channel,
+          thumbnail: item.thumbnail,
+        }));
+      } catch {
+        return [];
+      }
+    }
+    return [];
   }
 
   public async play(): Promise<void> {
     this.lastError = null;
     const player = await this.ensurePlayer();
-    player.setVolume(Math.round(this.volume));
-    if (this.volume <= 0) player.mute();
-    else player.unMute();
+    this.applyVolumeToPlayer(player);
 
-    if (!this.currentSource) {
+    if (!this.queue.current()) {
       const preset = CURATED_YOUTUBE_PRESETS[0];
       await this.loadSource(
         { url: preset.url, videoId: preset.videoId, listId: preset.listId },
-        preset.name
+        preset.name,
+        this.queue.isShuffled()
       );
       return;
+    }
+
+    // Fresh player (e.g. recreated after the host remounted): load the current queue entry.
+    const current = this.queue.current();
+    let loadedId: string | undefined;
+    try {
+      loadedId = player.getVideoData?.()?.video_id;
+    } catch {
+      loadedId = undefined;
+    }
+    if (current && this.playerState === -1 && loadedId !== current.videoId) {
+      await this.loadTrack(current);
+      return;
+    }
+
+    // Finished the queue with loop off: pressing Play starts again from the top.
+    if (this.playerState === 0) {
+      const restart = this.queue.advance('playlist', false);
+      if (restart) {
+        await this.loadTrack(restart);
+        return;
+      }
     }
 
     player.playVideo();
@@ -380,50 +660,65 @@ export class YouTubeProvider implements AudioProviderAdapter {
     this.emitState();
   }
 
-  public async next(): Promise<void> {
-    const player = await this.ensurePlayer();
-    if (this.hasPlaylist()) {
-      player.nextVideo();
-    } else {
-      // Cycle through curated presets when playing a single video
-      const curIdx = CURATED_YOUTUBE_PRESETS.findIndex(
-        (p) => p.videoId && p.videoId === this.currentSource?.videoId
-      );
-      const nextPreset =
-        CURATED_YOUTUBE_PRESETS[(curIdx + 1) % CURATED_YOUTUBE_PRESETS.length];
-      await this.loadSource(
-        {
-          url: nextPreset.url,
-          videoId: nextPreset.videoId,
-          listId: nextPreset.listId,
-        },
-        nextPreset.name
-      );
-    }
+  public setLoopMode(mode: LoopMode): void {
+    this.loopMode = mode;
+  }
+
+  public setShuffle(on: boolean): void {
+    this.queue.setShuffle(on);
     this.emitState();
   }
 
-  public async previous(): Promise<void> {
-    const player = await this.ensurePlayer();
-    if (this.hasPlaylist()) {
-      player.previousVideo();
-    } else {
-      const curIdx = CURATED_YOUTUBE_PRESETS.findIndex(
-        (p) => p.videoId && p.videoId === this.currentSource?.videoId
-      );
-      const prevIdx =
-        curIdx <= 0 ? CURATED_YOUTUBE_PRESETS.length - 1 : curIdx - 1;
-      const prevPreset = CURATED_YOUTUBE_PRESETS[prevIdx];
-      await this.loadSource(
-        {
-          url: prevPreset.url,
-          videoId: prevPreset.videoId,
-          listId: prevPreset.listId,
-        },
-        prevPreset.name
-      );
+  public supportsShuffle(): boolean {
+    return true;
+  }
+
+  public getQueueInfo(): QueueInfo {
+    return {
+      sourceId: this.queue.getSourceId(),
+      position: this.queue.position,
+      length: this.queue.length,
+      currentKey: this.queue.current()?.key ?? null,
+    };
+  }
+
+  public peekAutoAdvance(): AdvanceAction {
+    return this.queue.peekAdvance(this.loopMode, true);
+  }
+
+  public async next(auto: boolean): Promise<boolean> {
+    if (!this.queue.current()) {
+      await this.play();
+      return true;
     }
-    this.emitState();
+    const action = this.queue.peekAdvance(this.loopMode, auto);
+    const track = this.queue.advance(this.loopMode, auto);
+    if (!track) return false;
+    if (action === 'replay' || this.queue.length <= 1) {
+      await this.restartCurrent();
+    } else {
+      await this.loadTrack(track);
+    }
+    return true;
+  }
+
+  public async previous(): Promise<void> {
+    const before = this.queue.current();
+    if (!before) {
+      await this.play();
+      return;
+    }
+    const { currentTimeSec } = this.getTrackInfo();
+    if (currentTimeSec > RESTART_THRESHOLD_SEC || this.loopMode === 'one') {
+      await this.restartCurrent();
+      return;
+    }
+    const track = this.queue.retreat(this.loopMode);
+    if (!track || track.key === before.key) {
+      await this.restartCurrent();
+    } else {
+      await this.loadTrack(track);
+    }
   }
 
   public getVolume(): number {
@@ -433,13 +728,7 @@ export class YouTubeProvider implements AudioProviderAdapter {
   public setVolume(vol: number): void {
     this.volume = Math.max(0, Math.min(100, vol));
     if (this.player) {
-      try {
-        this.player.setVolume(Math.round(this.volume));
-        if (this.volume <= 0) this.player.mute();
-        else this.player.unMute();
-      } catch {
-        // Ignore while initializing
-      }
+      this.applyVolumeToPlayer(this.player);
     }
   }
 
@@ -454,25 +743,21 @@ export class YouTubeProvider implements AudioProviderAdapter {
     }
   }
 
-  public hasPlaylist(): boolean {
-    if (this.currentSource?.listId) return true;
-    try {
-      const list = this.player?.getPlaylist?.();
-      return Array.isArray(list) && list.length > 1;
-    } catch {
-      return false;
-    }
-  }
-
   public getTrackInfo(): TrackInfo {
-    let title = this.fallbackTitle;
+    const current = this.queue.current();
+    let title = current?.title || '';
+    let artist = current?.channel;
     let durationSec = 0;
     let currentTimeSec = 0;
 
     if (this.player) {
       try {
-        const videoTitle = this.player.getVideoData?.()?.title?.trim();
-        if (videoTitle) title = videoTitle;
+        const data = this.player.getVideoData?.();
+        const matchesCurrent = !current || !data?.video_id || data.video_id === current.videoId;
+        if (matchesCurrent) {
+          if (!title) title = data?.title?.trim() || '';
+          if (!artist) artist = data?.author?.trim() || undefined;
+        }
         const d = this.player.getDuration();
         const t = this.player.getCurrentTime();
         if (Number.isFinite(d) && d > 0) durationSec = d;
@@ -483,10 +768,12 @@ export class YouTubeProvider implements AudioProviderAdapter {
     }
 
     return {
-      title,
+      title: title || this.fallbackTitle,
       source: 'youtube',
       durationSec,
       currentTimeSec,
+      artist,
+      artwork: current ? youTubeThumbnail(current.videoId) : undefined,
     };
   }
 
@@ -500,16 +787,24 @@ export class YouTubeProvider implements AudioProviderAdapter {
     return () => this.stateListeners.delete(cb);
   }
 
-  public destroy(): void {
-    if (this.player) {
-      try {
-        this.player.destroy();
-      } catch {
-        // Ignore
-      }
-      this.player = null;
+  /** Forgets the signed-in user's queue (sign-out on a shared device). */
+  public resetSession(): void {
+    this.loadToken += 1;
+    this.queue.clear();
+    this.fallbackTitle = 'YouTube / YT Music';
+    this.lastError = null;
+    this.consecutiveErrors = 0;
+    try {
+      this.player?.stopVideo();
+    } catch {
+      // Ignore
     }
-    this.initPromise = null;
+    this.playerState = -1;
+    this.emitState();
+  }
+
+  public destroy(): void {
+    this.releasePlayer();
     this.endedListeners.clear();
     this.stateListeners.clear();
   }
