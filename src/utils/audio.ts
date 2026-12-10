@@ -13,6 +13,7 @@ class AudioManager {
   private started = false;
   private muted = false;
   private volume = 0.45;
+  private fadeTimer: number | null = null;
 
   constructor() {
     this.muted = false;
@@ -74,8 +75,30 @@ class AudioManager {
     this.applyBgmState();
   }
 
+  private clearFade(): void {
+    if (this.fadeTimer !== null) {
+      window.clearInterval(this.fadeTimer);
+      this.fadeTimer = null;
+    }
+  }
+
+  /** Ramps the OST volume up from silence so playback never starts abruptly. */
+  private fadeInBgm(durationMs = 3000): void {
+    if (!this.bgm) return;
+    this.clearFade();
+    const audio = this.bgm;
+    const t0 = performance.now();
+    audio.volume = 0;
+    this.fadeTimer = window.setInterval(() => {
+      const k = Math.min(1, (performance.now() - t0) / durationMs);
+      audio.volume = (this.muted ? 0 : this.volume) * k * k;
+      if (k >= 1) this.clearFade();
+    }, 50);
+  }
+
   private applyBgmState(): void {
     if (!this.bgm) return;
+    this.clearFade();
     this.bgm.volume = this.muted ? 0 : this.volume;
     this.bgm.muted = this.muted;
 
@@ -85,6 +108,7 @@ class AudioManager {
           this.bgm.pause();
         }
       } else if (this.bgm.paused) {
+        this.fadeInBgm();
         this.bgm.play().catch(() => {});
       }
     }
@@ -133,14 +157,8 @@ class AudioManager {
       this.bgm = audio;
     }
 
+    // Starts playback (with a gentle volume fade-in) when not muted
     this.applyBgmState();
-    if (!this.muted && this.volume > 0) {
-      try {
-        await this.bgm.play();
-      } catch {
-        // Autoplay or decoding blocked — ignore cleanly
-      }
-    }
   }
 
   /**
@@ -233,6 +251,7 @@ class AudioManager {
 
   public stopBgm(): void {
     this.started = false;
+    this.clearFade();
     if (this.bgm && !this.bgm.paused) {
       this.bgm.pause();
       this.bgm.currentTime = 0;
