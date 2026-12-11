@@ -171,8 +171,15 @@ declare global {
   }
 }
 
+const YT_API_SRC = 'https://www.youtube.com/iframe_api';
+const YT_API_LOAD_TIMEOUT_MS = 12000;
+
 let ytApiPromise: Promise<YTGlobal> | null = null;
 
+/**
+ * Loads the YouTube IFrame API. A failed or timed-out attempt is fully cleaned up
+ * (stale <script> removed, cached promise cleared) so the next call retries from scratch.
+ */
 function loadYouTubeIframeApi(): Promise<YTGlobal> {
   if (typeof window === 'undefined') {
     return Promise.reject(new Error('Window unavailable'));
@@ -182,33 +189,63 @@ function loadYouTubeIframeApi(): Promise<YTGlobal> {
   }
   if (ytApiPromise) return ytApiPromise;
 
-  ytApiPromise = new Promise<YTGlobal>((resolve, reject) => {
+  const attempt: Promise<YTGlobal> = new Promise<YTGlobal>((resolve, reject) => {
+    let settled = false;
+    let timer = 0;
     const prevCallback = window.onYouTubeIframeAPIReady;
-    window.onYouTubeIframeAPIReady = () => {
-      prevCallback?.();
-      if (window.YT && window.YT.Player) {
-        resolve(window.YT);
+
+    const finish = (err: Error | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      // Hand the global callback back so retries don't stack wrappers on top of each other
+      if (window.onYouTubeIframeAPIReady === onReady) {
+        window.onYouTubeIframeAPIReady = prevCallback;
+      }
+      if (err) {
+        if (ytApiPromise === attempt) ytApiPromise = null;
+        reject(err);
       } else {
-        reject(new Error('YouTube IFrame API failed to initialize.'));
+        resolve(window.YT as YTGlobal);
       }
     };
 
-    const existingScript = document.querySelector(
-      'script[src="https://www.youtube.com/iframe_api"]'
-    );
-    if (!existingScript) {
-      const script = document.createElement('script');
-      script.src = 'https://www.youtube.com/iframe_api';
-      script.async = true;
-      script.onerror = () => {
-        ytApiPromise = null;
-        reject(new Error('Failed to load YouTube IFrame API.'));
-      };
-      document.head.appendChild(script);
-    }
+    const onReady = () => {
+      prevCallback?.();
+      if (window.YT && window.YT.Player) finish(null);
+      else finish(new Error('YouTube IFrame API failed to initialize.'));
+    };
+    window.onYouTubeIframeAPIReady = onReady;
+
+    // Drop leftovers of an earlier failed attempt; a half-initialized YT global would
+    // stop the fresh script from loading the player library again.
+    document.querySelectorAll(`script[src="${YT_API_SRC}"]`).forEach((s) => s.remove());
+    if (window.YT && !window.YT.Player) window.YT = undefined;
+
+    const script = document.createElement('script');
+    script.src = YT_API_SRC;
+    script.async = true;
+    script.onerror = () => {
+      script.remove();
+      finish(
+        new Error(
+          'Failed to load YouTube IFrame API. YouTube may be blocked by your network or an ad blocker.'
+        )
+      );
+    };
+    document.head.appendChild(script);
+
+    timer = window.setTimeout(() => {
+      finish(
+        new Error(
+          'Timed out loading YouTube IFrame API. Check your connection or ad blocker, then try again.'
+        )
+      );
+    }, YT_API_LOAD_TIMEOUT_MS);
   });
 
-  return ytApiPromise;
+  ytApiPromise = attempt;
+  return attempt;
 }
 
 const PLAYLIST_RESOLVE_TIMEOUT_MS = 8000;
