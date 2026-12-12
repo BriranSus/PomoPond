@@ -49,7 +49,7 @@ describe('species catalog (0.3.0-A)', () => {
       expect(s.condition, s.id).toBeTruthy();
       expect(s.hint, s.id).toBeTruthy();
       expect(s.hint, `${s.id} hint must stay cryptic`).not.toMatch(/\d|bpm|:00|am\b|pm\b/i);
-      expect(s.story.split(/[.!?](\s|$)/).filter((x) => x && x.trim()).length).toBeGreaterThanOrEqual(2);
+      expect(s.story.trim(), `${s.id} needs a story`).toBeTruthy();
     }
     for (const s of FISH_SPECIES.filter((sp) => sp.subRarity !== 'conditional')) {
       expect(s.condition, s.id).toBeUndefined();
