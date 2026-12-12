@@ -20,6 +20,7 @@ import {
   StarRank,
 } from '../types';
 import { FishIllustration } from './FishIllustration';
+import { ShinyBadge } from './ShinyBadge';
 
 interface FishManagerViewProps {
   ownedFish: OwnedFish[];
@@ -33,6 +34,8 @@ interface MergeCandidate {
   speciesId: string;
   stars: 1 | 2;
   count: number;
+  /** The server merges Shiny fish first, so any Shiny in the group makes the result Shiny */
+  hasShiny: boolean;
 }
 
 export const FishManagerView: React.FC<FishManagerViewProps> = ({
@@ -58,11 +61,13 @@ export const FishManagerView: React.FC<FishManagerViewProps> = ({
       const existing = counts.get(key);
       if (existing) {
         existing.count += 1;
+        existing.hasShiny = existing.hasShiny || fish.isShiny === true;
       } else {
         counts.set(key, {
           speciesId: fish.speciesId,
           stars: mergeableStars,
           count: 1,
+          hasShiny: fish.isShiny === true,
         });
       }
     }
@@ -109,7 +114,7 @@ export const FishManagerView: React.FC<FishManagerViewProps> = ({
             </h1>
             <p className="text-xs text-slate-400 mt-0.5">
               Up to {tankCapacity} fish swim actively. Merge 3 identical specimens to upgrade star rank
-              (1★ 1.0x → 2★ 2.5x → 3★ 6.5x).
+              (1★ 1.0x → 2★ 2.5x → 3★ 6.5x). A Shiny in the group is merged first, so the result stays Shiny.
             </p>
           </div>
 
@@ -157,10 +162,17 @@ export const FishManagerView: React.FC<FishManagerViewProps> = ({
                     className="flex items-center justify-between gap-2 rounded-xl bg-[#091820]/80 border border-amber-400/20 px-3 py-2.5"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <FishIllustration species={sp} stars={nextStars} width={54} height={36} />
+                      <FishIllustration
+                        species={sp}
+                        stars={nextStars}
+                        width={54}
+                        height={36}
+                        shiny={cand.hasShiny}
+                      />
                       <div className="min-w-0">
-                        <div className="text-xs font-medium text-slate-100 truncate">
-                          {sp.name}
+                        <div className="flex items-center gap-1.5 text-xs font-medium text-slate-100 min-w-0">
+                          <span className="truncate">{sp.name}</span>
+                          {cand.hasShiny && <ShinyBadge />}
                         </div>
                         <div className="text-[11px] text-amber-300/90 tabular-nums">
                           {'★'.repeat(cand.stars)} → {'★'.repeat(nextStars)} ·{' '}
@@ -223,6 +235,7 @@ export const FishManagerView: React.FC<FishManagerViewProps> = ({
                           stars={fish.stars}
                           width={70}
                           height={46}
+                          shiny={fish.isShiny === true}
                         />
                       </div>
                       <div className="min-w-0">
@@ -230,6 +243,7 @@ export const FishManagerView: React.FC<FishManagerViewProps> = ({
                           <span className="text-sm font-medium text-slate-100 truncate">
                             {species.name}
                           </span>
+                          {fish.isShiny && <ShinyBadge />}
                         </div>
                         <div className="flex items-center gap-1.5 mt-0.5">
                           <span

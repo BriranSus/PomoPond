@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Check,
@@ -8,20 +8,39 @@ import {
   LogOut,
   X,
 } from 'lucide-react';
+import { FISH_SPECIES } from '../data/species';
 import { supabase } from '../lib/supabase';
-import { UserProfile } from '../types';
-import { formatFocusHours, UserAvatar } from './UserAvatar';
+import { FishdexEntry, RARITY_ORDER, UserProfile } from '../types';
+import { isFishAvatarUnlocked, toFishAvatarUrl } from '../utils/fishAvatar';
+import { FishAvatarBadge, formatFocusHours, UserAvatar } from './UserAvatar';
 
 interface ProfileModalProps {
   profile: UserProfile;
+  /** Discovered species unlock matching fish avatars (Shiny variants need hasShiny) */
+  fishdex: Record<string, FishdexEntry>;
   email?: string;
   onProfileUpdated: (updated: UserProfile) => void;
   onSignOut: () => void;
   onClose: () => void;
 }
 
+interface FishAvatarOption {
+  url: string;
+  speciesName: string;
+  shiny: boolean;
+}
+
+function avatarErrorMessage(message: string): string {
+  if (message.includes('Fish avatar is locked')) {
+    return 'Discover that fish (or its Shiny) before using it as your avatar.';
+  }
+  if (message.includes('Invalid fish avatar')) return 'That fish avatar is not available.';
+  return message;
+}
+
 export const ProfileModal: React.FC<ProfileModalProps> = ({
   profile,
+  fishdex,
   email,
   onProfileUpdated,
   onSignOut,
@@ -32,7 +51,48 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [savedNotice, setSavedNotice] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [savingAvatarUrl, setSavingAvatarUrl] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const fishAvatarOptions = useMemo<FishAvatarOption[]>(() => {
+    const options: FishAvatarOption[] = [];
+    const ordered = [...FISH_SPECIES].sort(
+      (a, b) => RARITY_ORDER.indexOf(a.rarity) - RARITY_ORDER.indexOf(b.rarity)
+    );
+    for (const species of ordered) {
+      if (!isFishAvatarUnlocked(fishdex, species.id, false)) continue;
+      options.push({ url: toFishAvatarUrl(species.id, false), speciesName: species.name, shiny: false });
+      if (isFishAvatarUnlocked(fishdex, species.id, true)) {
+        options.push({ url: toFishAvatarUrl(species.id, true), speciesName: species.name, shiny: true });
+      }
+    }
+    return options;
+  }, [fishdex]);
+
+  const unlockedSpeciesCount = FISH_SPECIES.filter((s) => fishdex[s.id]?.discovered).length;
+
+  const handleSelectFishAvatar = async (url: string) => {
+    if (url === profile.avatar_url || savingAvatarUrl) return;
+    setError(null);
+    setSavingAvatarUrl(url);
+    try {
+      const { data, error: updateError } = await supabase
+        .from('profiles')
+        .update({ avatar_url: url })
+        .eq('id', profile.id)
+        .select('*')
+        .single();
+      if (updateError) {
+        setError(avatarErrorMessage(updateError.message));
+      } else if (data) {
+        onProfileUpdated(data as UserProfile);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update avatar.');
+    } finally {
+      setSavingAvatarUrl(null);
+    }
+  };
 
   const handleSaveName = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -135,7 +195,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="relative w-full max-w-sm rounded-2xl bg-[#0a1a23]/95 border border-white/[0.1] shadow-2xl p-6 text-slate-100"
+        className="relative w-full max-w-sm max-h-[92vh] overflow-y-auto rounded-2xl bg-[#0a1a23]/95 border border-white/[0.1] shadow-2xl p-6 text-slate-100"
         onClick={(e) => e.stopPropagation()}
       >
         <button
@@ -199,6 +259,60 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               {uploadingAvatar ? 'Uploading photo...' : 'Change picture'}
             </button>
           </div>
+        </div>
+
+        {/* Unlocked Fish Avatars */}
+        <div className="mb-5">
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-[11px] font-medium text-slate-300">Unlocked Fish Avatars</span>
+            <span className="text-[10px] text-slate-500 tabular-nums">
+              {unlockedSpeciesCount} / {FISH_SPECIES.length} species
+            </span>
+          </div>
+          {fishAvatarOptions.length === 0 ? (
+            <p className="text-[11px] text-slate-500">
+              Hatch fish to unlock them as profile pictures.
+            </p>
+          ) : (
+            <div className="grid grid-cols-6 gap-2 max-h-[132px] overflow-y-auto pr-1 py-0.5">
+              {fishAvatarOptions.map((opt) => {
+                const selected = profile.avatar_url === opt.url;
+                const saving = savingAvatarUrl === opt.url;
+                const label = opt.shiny ? `Shiny ${opt.speciesName}` : opt.speciesName;
+                return (
+                  <button
+                    key={opt.url}
+                    type="button"
+                    onClick={() => void handleSelectFishAvatar(opt.url)}
+                    disabled={Boolean(savingAvatarUrl)}
+                    title={label}
+                    aria-label={`Use ${label} as profile picture`}
+                    aria-pressed={selected}
+                    className={`relative flex items-center justify-center rounded-full p-0.5 transition-all cursor-pointer disabled:cursor-wait ${
+                      selected
+                        ? 'ring-2 ring-teal-300/80'
+                        : 'ring-1 ring-transparent hover:ring-white/25'
+                    }`}
+                  >
+                    <FishAvatarBadge avatarUrl={opt.url} size="md" title={label} />
+                    {opt.shiny && (
+                      <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 px-1 rounded bg-[#0a1a23] border border-fuchsia-300/40 text-[7px] font-semibold tracking-wider text-fuchsia-200">
+                        SHINY
+                      </span>
+                    )}
+                    {saving && (
+                      <span className="absolute inset-0 rounded-full bg-black/50 flex items-center justify-center">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-teal-200" />
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          <p className="mt-2 text-[10px] text-slate-500">
+            Or use the camera button above to upload your own picture.
+          </p>
         </div>
 
         {/* Focus Statistics */}

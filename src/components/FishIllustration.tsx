@@ -10,6 +10,10 @@ interface FishIllustrationProps {
   height?: number;
   className?: string;
   animate?: boolean;
+  /** Shiny palette + iridescent shimmer */
+  shiny?: boolean;
+  /** Override the auto-fit scale multiplier (1 = default fit) */
+  zoom?: number;
 }
 
 export const FishIllustration: React.FC<FishIllustrationProps> = ({
@@ -20,6 +24,8 @@ export const FishIllustration: React.FC<FishIllustrationProps> = ({
   height = 56,
   className = '',
   animate = false,
+  shiny = false,
+  zoom = 1,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -40,7 +46,7 @@ export const FishIllustration: React.FC<FishIllustrationProps> = ({
       ctx.translate(width / 2, height / 2);
 
       // Fit comfortably inside thumbnail
-      const baseScale = Math.min(width / 82, height / 52) * 0.9;
+      const baseScale = Math.min(width / 82, height / 52) * 0.9 * zoom;
       drawFishOnContext(ctx, {
         species,
         stars: silhouette ? 1 : stars,
@@ -48,6 +54,7 @@ export const FishIllustration: React.FC<FishIllustrationProps> = ({
         scale: baseScale,
         silhouette,
         facing: 1,
+        shiny: shiny && !silhouette,
       });
       ctx.restore();
     };
@@ -65,14 +72,16 @@ export const FishIllustration: React.FC<FishIllustrationProps> = ({
     };
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
-  }, [species, stars, silhouette, width, height, animate]);
+  }, [species, stars, silhouette, width, height, animate, shiny, zoom]);
 
   return (
     <canvas
       ref={canvasRef}
       style={{ width, height }}
       className={className}
-      aria-label={silhouette ? 'Undiscovered species' : species.name}
+      aria-label={
+        silhouette ? 'Undiscovered species' : shiny ? `Shiny ${species.name}` : species.name
+      }
     />
   );
 };

@@ -11,7 +11,6 @@ export class DefaultProvider implements AudioProviderAdapter {
   private loreleiAvailable = false;
   private currentTrackFile: 'ost.mp3' | 'lorelei.mp3' = 'ost.mp3';
   private volume = 45; // 0-100
-  private loopMode: LoopMode = 'playlist';
   private endedListeners = new Set<() => void>();
   private stateListeners = new Set<() => void>();
 
@@ -115,8 +114,12 @@ export class DefaultProvider implements AudioProviderAdapter {
     this.emitState();
   }
 
-  public setLoopMode(mode: LoopMode): void {
-    this.loopMode = mode;
+  /**
+   * The OST always plays on forever: each time a track ends a fresh one is rolled (so the
+   * secret Lorelei track can still turn up), whatever loop mode is set for YouTube.
+   */
+  public setLoopMode(_mode: LoopMode): void {
+    // no-op
   }
 
   /** The OST already rotates randomly, so shuffle is not applicable. */
@@ -133,8 +136,6 @@ export class DefaultProvider implements AudioProviderAdapter {
   }
 
   public peekAutoAdvance(): AdvanceAction {
-    if (this.loopMode === 'one') return 'replay';
-    if (this.loopMode === 'off') return 'stop';
     return 'next';
   }
 
@@ -150,16 +151,7 @@ export class DefaultProvider implements AudioProviderAdapter {
     this.emitState();
   }
 
-  public async next(auto: boolean): Promise<boolean> {
-    if (auto) {
-      const action = this.peekAutoAdvance();
-      if (action === 'stop') return false;
-      if (action === 'replay' && this.audio) {
-        await this.restartCurrent();
-        return true;
-      }
-    }
-
+  public async next(_auto: boolean): Promise<boolean> {
     await this.ensureTracksChecked();
     const picked = this.rollTrackFile();
     if (!picked) return false;
@@ -182,8 +174,8 @@ export class DefaultProvider implements AudioProviderAdapter {
   }
 
   public async previous(): Promise<void> {
-    // Restart current track if past 3 seconds (or when looping one), otherwise roll a fresh track
-    if (this.audio && (this.audio.currentTime > 3 || this.loopMode === 'one')) {
+    // Restart current track if past 3 seconds, otherwise roll a fresh track
+    if (this.audio && this.audio.currentTime > 3) {
       await this.restartCurrent();
       return;
     }

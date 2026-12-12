@@ -1,16 +1,52 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { getFishEffectiveGoldPerHour, SPECIES_BY_ID } from '../data/species';
-import { OwnedFish, RARITY_META } from '../types';
+import { DanceMode, OwnedFish, RARITY_META } from '../types';
 import { drawFishOnContext } from '../utils/fishArt';
+import { ShinyBadge } from './ShinyBadge';
 
 interface AquariumCanvasProps {
   activeFish: OwnedFish[];
+  /** Auto-BPM dance tier from the playing YouTube track */
+  danceMode?: DanceMode;
+}
+
+/** Dance tempo: bounce ≈ 128 BPM (one hop per beat), spin ≈ 172 BPM (one turn every two beats). */
+const BOUNCE_BEAT_HZ = 128 / 60;
+const SPIN_BEAT_HZ = 250 / 60;
+/** Full turns per second of the spin dance (continuous, no rest between turns). */
+const SPIN_TURNS_PER_SEC = SPIN_BEAT_HZ / 2;
+/** Peak vertical stretch / squash of the bounce dance (fraction of the sprite height). */
+const BOUNCE_STRETCH = 0.6;
+const BOUNCE_SQUASH = 0.5;
+
+function easeOutQuad(t: number): number {
+  return 1 - (1 - t) * (1 - t);
+}
+
+function easeInQuad(t: number): number {
+  return t * t;
+}
+
+/**
+ * Squash-and-stretch curve of one bounce beat (`p` in [0, 1)), as a change of the sprite's
+ * height: stretch up, drop into a squash, then a damped spring rebound that settles to 0
+ * by the next beat.
+ */
+function bounceDeform(p: number): number {
+  if (p < 0.16) return BOUNCE_STRETCH * easeOutQuad(p / 0.16);
+  if (p < 0.3) {
+    return BOUNCE_STRETCH - (BOUNCE_STRETCH + BOUNCE_SQUASH) * easeInQuad((p - 0.16) / 0.14);
+  }
+  // Springy rebound: overshoots into a second, smaller stretch before settling
+  const t = (p - 0.3) / 0.7;
+  return -BOUNCE_SQUASH * Math.exp(-3 * t) * Math.cos(3 * Math.PI * t);
 }
 
 interface Swimmer {
   id: string;
   speciesId: string;
   stars: 1 | 2 | 3;
+  isShiny: boolean;
   x: number;
   y: number;
   vx: number;
@@ -47,12 +83,18 @@ interface HoveredInfo {
   rarityLabel: string;
   rarityHex: string;
   stars: 1 | 2 | 3;
+  isShiny: boolean;
   goldPerHour: number;
   x: number;
   y: number;
 }
 
-export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({ activeFish }) => {
+export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
+  activeFish,
+  danceMode = 'normal',
+}) => {
+  const danceModeRef = useRef<DanceMode>(danceMode);
+  danceModeRef.current = danceMode;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const swimmersRef = useRef<Map<string, Swimmer>>(new Map());
@@ -78,6 +120,7 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({ activeFish }) =>
       const existing = map.get(fish.id);
       if (existing) {
         existing.stars = fish.stars;
+        existing.isShiny = fish.isShiny === true;
         continue;
       }
       const species = SPECIES_BY_ID[fish.speciesId];
@@ -93,6 +136,7 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({ activeFish }) =>
         id: fish.id,
         speciesId: fish.speciesId,
         stars: fish.stars,
+        isShiny: fish.isShiny === true,
         x: startX,
         y: startY,
         vx: facing * species.speed * 0.65,
@@ -157,6 +201,19 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({ activeFish }) =>
     let lastTime = performance.now();
     let elapsed = 0;
     let hoverCheckTick = 0;
+
+    // Dance state: bounce eases in/out; the spin loops without pauses and, when the music
+    // changes, finishes its current turn so every fish ends up facing its swim direction.
+    // With prefers-reduced-motion the bounce is gentler and the spin never flips the sprite.
+    const reducedMotionQuery =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    let bounceBlend = 0;
+    let bounceClock = 0;
+    /** Turntable angle of the spin dance (radians, 0 = normal) and its speed blend (0..1). */
+    let spinAngle = 0;
+    let spinSpeed = 0;
 
     // Static seabed kelp positions (deterministic)
     const kelpStalks = [
@@ -259,6 +316,52 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({ activeFish }) =>
       let hitSwimmer: Swimmer | null = null;
       const pointer = pointerRef.current;
 
+      // Auto-BPM dance (shared by every fish so the whole tank moves on the beat)
+      const mode = danceModeRef.current;
+      bounceBlend += ((mode === 'bounce' ? 1 : 0) - bounceBlend) * (1 - Math.exp(-dt * 4));
+      bounceClock = bounceBlend > 0.002 ? bounceClock + dt : 0;
+      const reducedMotion = reducedMotionQuery?.matches === true;
+      // Bounce: the swim path is untouched; only the sprite squashes and stretches on the beat
+      const bounceAmount =
+        bounceClock > 0
+          ? bounceDeform((bounceClock * BOUNCE_BEAT_HZ) % 1) *
+            bounceBlend *
+            (reducedMotion ? 0.35 : 1)
+          : 0;
+      const bounceScaleY = 1 + bounceAmount;
+      // Roughly keeps the volume: taller sprite -> slightly narrower, squashed -> wider
+      const bounceScaleX = 1 - bounceAmount * 0.6;
+
+      // Spin: continuous turntable rotation around the fish's vertical axis
+      const TURN = Math.PI * 2;
+      if (mode === 'spin') {
+        spinSpeed += (1 - spinSpeed) * (1 - Math.exp(-dt * 6));
+      } else if (spinAngle > 0) {
+        // Music changed: keep turning (never slower than half speed) to finish this turn
+        spinSpeed = Math.max(spinSpeed, 0.5);
+      } else {
+        spinSpeed = 0;
+      }
+      if (spinSpeed > 0) {
+        const before = spinAngle;
+        spinAngle += spinSpeed * SPIN_TURNS_PER_SEC * TURN * dt;
+        if (mode !== 'spin' && Math.floor(spinAngle / TURN) > Math.floor(before / TURN)) {
+          spinAngle = 0; // turn completed: back to facing the swim direction
+          spinSpeed = 0;
+        } else {
+          spinAngle %= TURN * 1000; // keep the number small on long sessions
+        }
+      }
+      // A 2D sprite turning around its vertical axis: the width follows cos(angle) and the
+      // sprite shows its other side (mirrored) for the back half of the turn
+      let spinScaleX = 1;
+      if (spinAngle > 0) {
+        const c = Math.cos(spinAngle);
+        spinScaleX = reducedMotion
+          ? 0.85 + 0.15 * c // gentle breathing instead of a full turn
+          : Math.sign(c || 1) * Math.max(0.06, Math.abs(c));
+      }
+
       for (const swimmer of swimmersRef.current.values()) {
         const species = SPECIES_BY_ID[swimmer.speciesId];
         if (!species) continue;
@@ -315,7 +418,17 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({ activeFish }) =>
 
         ctx.save();
         ctx.translate(drawX, drawY);
-        if (species.shape !== 'seahorse' && species.shape !== 'jellyfish') {
+        if (bounceAmount !== 0) {
+          // Anchored near the belly, so the stretch pushes the sprite up and the squash lands
+          const anchorY = 14 * species.size * 1.15;
+          ctx.translate(0, anchorY);
+          ctx.scale(bounceScaleX, bounceScaleY);
+          ctx.translate(0, -anchorY);
+        }
+        if (spinScaleX !== 1) {
+          ctx.scale(spinScaleX, 1);
+        }
+        if (species.shape !== 'seahorse' && species.shape !== 'jellyfish' && species.shape !== 'twinjelly') {
           ctx.rotate(tilt * swimmer.facing);
         }
         drawFishOnContext(ctx, {
@@ -324,6 +437,7 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({ activeFish }) =>
           phase: swimmer.phase,
           scale: species.size * 1.15,
           facing: swimmer.facing,
+          shiny: swimmer.isShiny,
         });
         ctx.restore();
 
@@ -365,6 +479,7 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({ activeFish }) =>
               rarityLabel: meta.label,
               rarityHex: meta.hex,
               stars: hitSwimmer.stars,
+              isShiny: hitSwimmer.isShiny,
               goldPerHour: getFishEffectiveGoldPerHour(sp.id, hitSwimmer.stars),
               x: hitSwimmer.x,
               y: hitSwimmer.y,
@@ -423,6 +538,7 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({ activeFish }) =>
               style={{ backgroundColor: hovered.rarityHex }}
             />
             <span className="font-medium text-slate-100">{hovered.name}</span>
+            {hovered.isShiny && <ShinyBadge />}
             <span className="text-amber-300/90 tracking-tight">
               {'★'.repeat(hovered.stars)}
             </span>

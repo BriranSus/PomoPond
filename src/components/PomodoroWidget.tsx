@@ -8,6 +8,7 @@ import {
   RotateCcw,
   ShoppingBag,
   SkipForward,
+  Users,
 } from 'lucide-react';
 import { EGG_BY_TIER } from '../data/eggs';
 import { SESSIONS_PER_LONG_BREAK } from '../hooks/useBackgroundPomodoro';
@@ -34,6 +35,11 @@ interface PomodoroWidgetProps {
   onHatch: () => void;
   onOpenShop: () => void;
   onRequestNotifications: () => void;
+  /**
+   * Set while the room's Duo Timer drives this focus timer: Start / Pause / Reset and the
+   * duration presets then act on the shared Duo Timer.
+   */
+  duo?: { partnerNames: string } | null;
 }
 
 const PRESETS: Array<15 | 25 | 50> = [15, 25, 50];
@@ -66,6 +72,7 @@ export const PomodoroWidget: React.FC<PomodoroWidgetProps> = ({
   onHatch,
   onOpenShop,
   onRequestNotifications,
+  duo = null,
 }) => {
   const isRunning = timer.status === 'running';
   const isPaused = timer.status === 'paused';
@@ -105,12 +112,17 @@ export const PomodoroWidget: React.FC<PomodoroWidgetProps> = ({
     ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/30 text-emerald-100'
     : 'bg-sky-500/20 hover:bg-sky-500/30 border-sky-400/30 text-sky-100';
 
+  const isDuo = Boolean(duo) && isFocus;
   const startLabel = isPaused
     ? isFocus
-      ? 'Resume Focus'
+      ? isDuo
+        ? 'Resume Duo Focus'
+        : 'Resume Focus'
       : 'Resume Break'
     : isFocus
-    ? 'Start Focus'
+    ? isDuo
+      ? 'Start Duo Focus'
+      : 'Start Focus'
     : isShortBreak
     ? 'Start 5m Break'
     : 'Start 15m Break';
@@ -201,6 +213,16 @@ export const PomodoroWidget: React.FC<PomodoroWidgetProps> = ({
         )}
       </div>
 
+      {isDuo && duo && (
+        <div
+          role="status"
+          className="flex items-center justify-center gap-1.5 mb-1 px-2 py-1 rounded-lg bg-cyan-400/10 border border-cyan-300/25 text-[11px] text-cyan-100"
+        >
+          <Users className="w-3 h-3" aria-hidden="true" />
+          <span className="truncate">Duo Timer · synced with {duo.partnerNames}</span>
+        </div>
+      )}
+
       {/* Main countdown display */}
       <div className="py-2 text-center">
         <div className="text-[44px] leading-none font-light tracking-tight text-slate-50 tabular-nums font-mono">
@@ -208,7 +230,9 @@ export const PomodoroWidget: React.FC<PomodoroWidgetProps> = ({
         </div>
         <div className="mt-1.5 text-[11px] text-slate-400">
           {isRunning
-            ? 'Runs in background while you work'
+            ? isDuo
+              ? 'Everyone in the room finishes together'
+              : 'Runs in background while you work'
             : isFocus
             ? `Completing awards ${
                 incubator && !isReadyToHatch

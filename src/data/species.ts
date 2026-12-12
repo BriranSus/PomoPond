@@ -4,6 +4,7 @@ export const FISH_SPECIES: FishSpecies[] = [
   // Common Tier
   {
     id: 'guppy',
+    shinyHue: 150,
     name: 'Guppy',
     rarity: 'common',
     subRarity: 'standard',
@@ -24,6 +25,7 @@ export const FISH_SPECIES: FishSpecies[] = [
   },
   {
     id: 'neon-tetra',
+    shinyHue: 200,
     name: 'Neon Tetra',
     rarity: 'common',
     subRarity: 'variant',
@@ -44,6 +46,7 @@ export const FISH_SPECIES: FishSpecies[] = [
   },
   {
     id: 'albino-corydoras',
+    shinyHue: 180,
     name: 'Albino Corydoras',
     rarity: 'common',
     subRarity: 'rare-in-tier',
@@ -66,6 +69,7 @@ export const FISH_SPECIES: FishSpecies[] = [
   // Uncommon Tier
   {
     id: 'clownfish',
+    shinyHue: 200,
     name: 'Clownfish',
     rarity: 'uncommon',
     subRarity: 'standard',
@@ -86,6 +90,7 @@ export const FISH_SPECIES: FishSpecies[] = [
   },
   {
     id: 'blue-tang',
+    shinyHue: 150,
     name: 'Blue Tang',
     rarity: 'uncommon',
     subRarity: 'variant',
@@ -106,6 +111,7 @@ export const FISH_SPECIES: FishSpecies[] = [
   },
   {
     id: 'mandarin-dragonet',
+    shinyHue: 120,
     name: 'Mandarin Dragonet',
     rarity: 'uncommon',
     subRarity: 'rare-in-tier',
@@ -128,6 +134,7 @@ export const FISH_SPECIES: FishSpecies[] = [
   // Rare Tier
   {
     id: 'seahorse',
+    shinyHue: 160,
     name: 'Seahorse',
     rarity: 'rare',
     subRarity: 'standard',
@@ -148,6 +155,7 @@ export const FISH_SPECIES: FishSpecies[] = [
   },
   {
     id: 'lionfish',
+    shinyHue: 190,
     name: 'Lionfish',
     rarity: 'rare',
     subRarity: 'variant',
@@ -168,6 +176,7 @@ export const FISH_SPECIES: FishSpecies[] = [
   },
   {
     id: 'leafy-seadragon',
+    shinyHue: 140,
     name: 'Leafy Seadragon',
     rarity: 'rare',
     subRarity: 'rare-in-tier',
@@ -190,6 +199,7 @@ export const FISH_SPECIES: FishSpecies[] = [
   // Epic Tier
   {
     id: 'manta-ray',
+    shinyHue: 170,
     name: 'Manta Ray',
     rarity: 'epic',
     subRarity: 'standard',
@@ -210,6 +220,7 @@ export const FISH_SPECIES: FishSpecies[] = [
   },
   {
     id: 'moon-jellyfish',
+    shinyHue: 130,
     name: 'Moon Jellyfish',
     rarity: 'epic',
     subRarity: 'variant',
@@ -230,6 +241,7 @@ export const FISH_SPECIES: FishSpecies[] = [
   },
   {
     id: 'giant-oarfish',
+    shinyHue: 200,
     name: 'Giant Oarfish',
     rarity: 'epic',
     subRarity: 'rare-in-tier',
@@ -252,6 +264,7 @@ export const FISH_SPECIES: FishSpecies[] = [
   // Legendary Tier
   {
     id: 'coelacanth',
+    shinyHue: 150,
     name: 'Coelacanth',
     rarity: 'legendary',
     subRarity: 'standard',
@@ -272,6 +285,7 @@ export const FISH_SPECIES: FishSpecies[] = [
   },
   {
     id: 'ghost-leviathan',
+    shinyHue: 120,
     name: 'Ghost Leviathan',
     rarity: 'legendary',
     subRarity: 'variant',
@@ -292,6 +306,7 @@ export const FISH_SPECIES: FishSpecies[] = [
   },
   {
     id: 'celestial-koi',
+    shinyHue: 210,
     name: 'Celestial Koi',
     rarity: 'legendary',
     subRarity: 'rare-in-tier',
@@ -310,6 +325,366 @@ export const FISH_SPECIES: FishSpecies[] = [
     depthRange: [0.18, 0.56],
     shape: 'koi',
   },
+
+  // ---------------------------------------------------------------------------
+  // Conditional species (Beta 0.3.0-A): each one only joins its tier's hatch pool
+  // while its condition is met at the moment of hatching (see src/utils/gacha.ts).
+  // ---------------------------------------------------------------------------
+
+  // Common Tier
+  {
+    id: 'dawn-minnow',
+    shinyHue: 160,
+    name: 'Dawn Minnow',
+    rarity: 'common',
+    subRarity: 'conditional',
+    condition: 'dawn',
+    hint: "Only surfaces when the morning mist hasn't lifted yet.",
+    baseGoldPerHour: 16,
+    description: 'Early bird if its a fish',
+    story:
+      `This fih loves waking up early, that's it ngl.`,
+    colors: {
+      primary: '#f3c9a8',
+      secondary: '#c9a3d6',
+      accent: '#ffd36e',
+      fin: '#f7a8a0',
+    },
+    size: 0.7,
+    speed: 34,
+    depthRange: [0.14, 0.4],
+    shape: 'minnow',
+  },
+  {
+    id: 'weekend-betta',
+    shinyHue: 170,
+    name: 'Weekend Betta',
+    rarity: 'common',
+    subRarity: 'conditional',
+    condition: 'weekend',
+    hint: 'Too laid-back for the weekday rush; it only shows up when the workweek ends.',
+    baseGoldPerHour: 18,
+    description: 'This fish only appears on weekends because he hates work.',
+    story:
+      'Literally me frfr ongong.',
+    colors: {
+      primary: '#3b6fd8',
+      secondary: '#7c3aed',
+      accent: '#22d3ee',
+      fin: '#d946ef',
+    },
+    size: 0.92,
+    speed: 18,
+    depthRange: [0.15, 0.42],
+    shape: 'betta',
+  },
+  {
+    id: 'rhythm-rasbora',
+    shinyHue: 190,
+    name: 'Rhythm Rasbora',
+    rarity: 'common',
+    subRarity: 'conditional',
+    condition: 'bounce-tempo',
+    hint: 'Drawn to the surface by a lively, upbeat tempo.',
+    baseGoldPerHour: 20,
+    description: 'Low cortisol fih.',
+    story:
+      'When the music picks up, whole schools start flicking their tails in perfect sync. Turn the volume down and they politely pretend nothing happened.',
+    colors: {
+      primary: '#f08a4b',
+      secondary: '#1f2933',
+      accent: '#fb7185',
+      fin: '#fdba74',
+    },
+    size: 0.74,
+    speed: 36,
+    depthRange: [0.2, 0.5],
+    shape: 'rasbora',
+  },
+
+  // Uncommon Tier
+  {
+    id: 'midnight-lanternfish',
+    shinyHue: 140,
+    name: 'Midnight Lanternfish',
+    rarity: 'uncommon',
+    subRarity: 'conditional',
+    condition: 'midnight',
+    hint: 'Prefers the quiet hours when the rest of the world is asleep.',
+    baseGoldPerHour: 60,
+    description: 'College students if they were a fih.',
+    story:
+      'Lanternfish rise from the deep every night in the largest migration on the planet, but this one seems to have followed a desk lamp instead. Its glowing dots blink softly whenever someone is still working long after midnight. It never judges, it just keeps you company.',
+    colors: {
+      primary: '#1e2a4a',
+      secondary: '#33416b',
+      accent: '#7dd3fc',
+      fin: '#475a8c',
+    },
+    size: 0.8,
+    speed: 28,
+    depthRange: [0.5, 0.8],
+    shape: 'lanternfish',
+  },
+  {
+    id: 'buddy-loach',
+    shinyHue: 200,
+    name: 'Buddy Loach',
+    rarity: 'uncommon',
+    subRarity: 'conditional',
+    condition: 'friend-in-tank',
+    hint: 'Far too shy to hatch alone—it waits for familiar company nearby.',
+    baseGoldPerHour: 70,
+    description: 'Hates being the only one in the room.',
+    story:
+      'It simply will not leave its egg until it can tell a friend is nearby. Once out, it follows other fish around like a fuckass.',
+    colors: {
+      primary: '#f59e0b',
+      secondary: '#111827',
+      accent: '#ef4444',
+      fin: '#f97316',
+    },
+    size: 0.95,
+    speed: 24,
+    depthRange: [0.66, 0.86],
+    shape: 'loach',
+  },
+  {
+    id: 'first-tide-shrimp',
+    shinyHue: 150,
+    name: 'First-Tide Shrimp',
+    rarity: 'uncommon',
+    subRarity: 'conditional',
+    condition: 'calendar-turn',
+    hint: "Follows the calendar's turning points: beginnings, midpoints, and endings.",
+    baseGoldPerHour: 80,
+    description: 'A shrimp that seems to keep a calendar in its head.',
+    story:
+      'Bro shrimping.',
+    colors: {
+      primary: '#fb923c',
+      secondary: '#fde2c4',
+      accent: '#f43f5e',
+      fin: '#fdba74',
+    },
+    size: 0.82,
+    speed: 20,
+    depthRange: [0.62, 0.86],
+    shape: 'shrimp',
+  },
+
+  // Rare Tier
+  {
+    id: 'sunbeam-angelfish',
+    shinyHue: 180,
+    name: 'Sunbeam Angelfish',
+    rarity: 'rare',
+    subRarity: 'conditional',
+    condition: 'midday',
+    hint: 'Loves basking directly beneath the brightest midday sun.',
+    baseGoldPerHour: 220,
+    description: 'A tall, golden angelfish that glows brightest only at lunchtime.',
+    story:
+      'Reminds you to take a break and touch some grass.',
+    colors: {
+      primary: '#fde047',
+      secondary: '#f59e0b',
+      accent: '#fff7d6',
+      fin: '#fbbf24',
+    },
+    size: 1.02,
+    speed: 20,
+    depthRange: [0.14, 0.4],
+    shape: 'angelfish',
+  },
+  {
+    id: 'turbo-triggerfish',
+    shinyHue: 160,
+    name: 'Turbo Triggerfish',
+    rarity: 'rare',
+    subRarity: 'conditional',
+    condition: 'spin-tempo',
+    hint: 'Only a frantic, dizzying rhythm can shake this fish out of its egg.',
+    baseGoldPerHour: 270,
+    description: 'Fih with ADHD and autism.',
+    story:
+      'It swim through the tank in sharp zig-zags as if it is late for something extremely important. Nobody knows where it is going, including the fish itself.',
+    colors: {
+      primary: '#e0f2fe',
+      secondary: '#0f172a',
+      accent: '#facc15',
+      fin: '#38bdf8',
+    },
+    size: 0.98,
+    speed: 40,
+    depthRange: [0.3, 0.62],
+    shape: 'triggerfish',
+  },
+  {
+    id: 'silent-monkfish',
+    shinyHue: 130,
+    name: 'Silent Monkfish',
+    rarity: 'rare',
+    subRarity: 'conditional',
+    condition: 'silence',
+    hint: 'Startled by melodies; it only emerges in total stillness.',
+    baseGoldPerHour: 310,
+    description: 'Boring ah fih',
+    story:
+      'The Silent Monkfish can sit perfectly still for hours, its tiny lure glowing in front of its very large and very serious face. Any music makes it grumpy and it retreats into the sand.',
+    colors: {
+      primary: '#6b5b4b',
+      secondary: '#4a3f35',
+      accent: '#a7f3d0',
+      fin: '#8c7a66',
+    },
+    size: 1.08,
+    speed: 14,
+    depthRange: [0.7, 0.88],
+    shape: 'monkfish',
+  },
+
+  // Epic Tier
+  {
+    id: 'abyssal-nautilus',
+    shinyHue: 200,
+    name: 'Abyssal Nautilus',
+    rarity: 'epic',
+    subRarity: 'conditional',
+    condition: 'long-dive',
+    hint: 'Only patience and a long, unbroken dive can coax it from its shell.',
+    baseGoldPerHour: 850,
+    description: 'Bro is in constant lock in flowstate',
+    story:
+      'Remember to take a break btw.',
+    colors: {
+      primary: '#f5ebe0',
+      secondary: '#b4532a',
+      accent: '#f59e0b',
+      fin: '#e7c9a9',
+    },
+    size: 1.06,
+    speed: 16,
+    depthRange: [0.45, 0.78],
+    shape: 'nautilus',
+  },
+  {
+    id: 'harmony-ray',
+    shinyHue: 150,
+    name: 'Harmony Ray',
+    rarity: 'epic',
+    subRarity: 'conditional',
+    condition: 'friend-sync',
+    hint: 'Born only when two minds drift to the exact same wavelength.',
+    baseGoldPerHour: 1000,
+    description: 'Glides in perfect rhythm with whatever its companions are listening to.',
+    story:
+      'Gaymond part 2.',
+    colors: {
+      primary: '#5b6ee1',
+      secondary: '#312e81',
+      accent: '#f0abfc',
+      fin: '#a5b4fc',
+    },
+    size: 1.24,
+    speed: 22,
+    depthRange: [0.2, 0.5],
+    shape: 'eagleray',
+  },
+  {
+    id: 'solstice-jelly',
+    shinyHue: 120,
+    name: 'Solstice Jelly',
+    rarity: 'epic',
+    subRarity: 'conditional',
+    condition: 'mirror-date',
+    hint: 'It has an uncanny fascination with mirrored numbers on the calendar.',
+    baseGoldPerHour: 1180,
+    description: 'This jellyfish loves shopping in shopee 11/11',
+    story:
+      'It is the only creature known to appreciate a well-formatted date.',
+    colors: {
+      primary: '#f9a8d4',
+      secondary: '#c084fc',
+      accent: '#fef3c7',
+      fin: '#f0abfc',
+    },
+    size: 1.0,
+    speed: 12,
+    depthRange: [0.15, 0.48],
+    shape: 'twinjelly',
+  },
+
+  // Legendary Tier
+  {
+    id: 'eclipse-koi',
+    shinyHue: 180,
+    name: 'Eclipse Koi',
+    rarity: 'legendary',
+    subRarity: 'conditional',
+    condition: 'twilight',
+    hint: 'Appears only when day surrenders to night, or during the deepest nocturnal focus.',
+    baseGoldPerHour: 3800,
+    description: 'This fih made out of moon and sun i guess idk.',
+    story:
+      'It loves to rewards keepers who keep working long into the dark.',
+    colors: {
+      primary: '#1e1b4b',
+      secondary: '#f97316',
+      accent: '#fde68a',
+      fin: '#7c3aed',
+    },
+    size: 1.32,
+    speed: 20,
+    depthRange: [0.2, 0.58],
+    shape: 'eclipsekoi',
+  },
+  {
+    id: 'hyperdrive-leviathan',
+    shinyHue: 150,
+    name: 'Hyperdrive Leviathan',
+    rarity: 'legendary',
+    subRarity: 'conditional',
+    condition: 'hyperdrive',
+    hint: 'A creature of pure adrenaline—forged by relentless focus and a blistering tempo.',
+    baseGoldPerHour: 4600,
+    description: 'This leviathan probably would love adofai.',
+    story:
+      'It is said to appear only when hours of focus collide with a song so fast the water starts to fizz.',
+    colors: {
+      primary: '#ff2e88',
+      secondary: '#2b0b3f',
+      accent: '#22d3ee',
+      fin: '#a855f7',
+    },
+    size: 1.38,
+    speed: 30,
+    depthRange: [0.25, 0.6],
+    shape: 'hyperleviathan',
+  },
+  {
+    id: 'covenant-dragon',
+    shinyHue: 200,
+    name: 'Covenant Dragon',
+    rarity: 'legendary',
+    subRarity: 'conditional',
+    condition: 'duo-vigil',
+    hint: 'Awakens only when two keepers finish a shared vigil side by side.',
+    baseGoldPerHour: 5400,
+    description: 'An ancient river dragon bound by a promise kept by two friends.',
+    story:
+      'Long ago two fishkeepers promised to finish their work together no matter how long it took, and the river remembered. The Covenant Dragon carries that promise in the pearl it holds under its chin. It will only wake for keepers who prove the bond is still alive.',
+    colors: {
+      primary: '#0f766e',
+      secondary: '#134e4a',
+      accent: '#fcd34d',
+      fin: '#f87171',
+    },
+    size: 1.42,
+    speed: 18,
+    depthRange: [0.22, 0.6],
+    shape: 'dragon',
+  },
 ];
 
 export const SPECIES_BY_ID: Record<string, FishSpecies> = Object.fromEntries(
@@ -322,7 +697,7 @@ export function getSpeciesByRarity(rarity: Rarity): FishSpecies[] {
 
 export function getSpeciesByRarityAndSubRarity(
   rarity: Rarity,
-  subRarity: SubRarity
+  subRarity: Exclude<SubRarity, 'conditional'>
 ): FishSpecies {
   const match = FISH_SPECIES.find(
     (s) => s.rarity === rarity && s.subRarity === subRarity

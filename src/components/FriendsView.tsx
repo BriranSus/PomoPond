@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Check,
   Clock,
+  Eye,
   Loader2,
   RefreshCw,
   UserMinus,
@@ -20,6 +21,8 @@ import { formatFocusHours, UserAvatar } from './UserAvatar';
 interface FriendsViewProps {
   currentUserId: string;
   onPendingCountChange?: (count: number) => void;
+  /** Opens the friend's tank (accepted friends only) */
+  onVisitTank: (friend: UserProfile) => void;
 }
 
 type FriendsSubTab = 'friends' | 'requests' | 'suggested';
@@ -27,6 +30,7 @@ type FriendsSubTab = 'friends' | 'requests' | 'suggested';
 export const FriendsView: React.FC<FriendsViewProps> = ({
   currentUserId,
   onPendingCountChange,
+  onVisitTank,
 }) => {
   const [subTab, setSubTab] = useState<FriendsSubTab>('friends');
   const [loading, setLoading] = useState(true);
@@ -309,6 +313,18 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                     </div>
                   </div>
 
+                  <div className="flex items-center gap-1.5 shrink-0">
+                  {confirmRemoveId !== f.id && (
+                    <button
+                      type="button"
+                      onClick={() => onVisitTank(f.otherProfile)}
+                      aria-label={`Visit ${f.otherProfile.display_name}'s tank`}
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-teal-500/20 hover:bg-teal-500/30 border border-teal-400/30 text-[11px] font-medium text-teal-100 transition-colors cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                      Visit Tank
+                    </button>
+                  )}
                   {confirmRemoveId === f.id ? (
                     <div className="flex items-center gap-1 shrink-0">
                       <button
@@ -337,6 +353,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                       <UserMinus className="w-3.5 h-3.5" />
                     </button>
                   )}
+                  </div>
                 </div>
               ))}
             </div>

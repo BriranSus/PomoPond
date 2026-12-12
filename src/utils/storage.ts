@@ -35,6 +35,7 @@ export function normalizeFishdex(
           discovered: Boolean(entry.discovered),
           maxStars: entry.maxStars === 2 || entry.maxStars === 3 ? entry.maxStars : 1,
           totalHatched: typeof entry.totalHatched === 'number' ? entry.totalHatched : 0,
+          ...(entry.hasShiny === true ? { hasShiny: true } : {}),
         };
       }
     }

@@ -249,6 +249,17 @@ export class PlaybackQueue {
     }
   }
 
+  /** All tracks in list order (a copy). */
+  public getTracks(): QueueTrack[] {
+    return [...this.tracks];
+  }
+
+  /** Index of the current track in list order (-1 when none or orphaned). */
+  public currentIndex(): number {
+    if (this.orphan || this.pos < 0) return -1;
+    return this.order[this.pos] ?? -1;
+  }
+
   /** Tracks in current playback order (for an "Up next" view or tests). */
   public playbackOrder(): QueueTrack[] {
     return this.order.map((i) => this.tracks[i]);

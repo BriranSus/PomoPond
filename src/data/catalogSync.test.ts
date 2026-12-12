@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { CONDITIONAL_WEIGHT, SHINY_RATE } from '../utils/gacha';
 import { EGG_TIERS, SUB_RARITY_WEIGHTS } from './eggs';
 import { FISH_SPECIES } from './species';
 
@@ -21,17 +22,39 @@ function seedBlock(table: string): string {
 }
 
 describe('server catalog matches client data', () => {
-  it('fish species (id, rarity, sub-rarity, base gold/hr)', () => {
-    const rows = [...seedBlock('fish_species').matchAll(/\('([^']+)',\s*'([^']+)',\s*'([^']+)',\s*([\d.]+)\)/g)].map(
-      (m) => ({ id: m[1], rarity: m[2], subRarity: m[3], baseGoldPerHour: Number(m[4]) })
-    );
+  it('fish species (id, rarity, sub-rarity, base gold/hr, condition)', () => {
+    const rows = [
+      ...seedBlock('fish_species').matchAll(
+        /\('([^']+)',\s*'([^']+)',\s*'([^']+)',\s*([\d.]+),\s*(null|'[^']+')\)/g
+      ),
+    ].map((m) => ({
+      id: m[1],
+      rarity: m[2],
+      subRarity: m[3],
+      baseGoldPerHour: Number(m[4]),
+      condition: m[5] === 'null' ? null : m[5].slice(1, -1),
+    }));
     const client = FISH_SPECIES.map((s) => ({
       id: s.id,
       rarity: s.rarity,
       subRarity: s.subRarity,
       baseGoldPerHour: s.baseGoldPerHour,
+      condition: s.condition ?? null,
     }));
     expect(rows).toEqual(client);
+  });
+
+  it('every hatch condition is implemented by the server', () => {
+    const fn = schema.slice(schema.indexOf('function pomopond_internal.hatch_condition_met'));
+    for (const s of FISH_SPECIES.filter((sp) => sp.condition)) {
+      expect(fn, `condition ${s.condition}`).toContain(`when '${s.condition}'`);
+    }
+  });
+
+  it('conditional weight and Shiny rate match the server roll', () => {
+    expect(schema).toContain(`v_roll := random() * (100 + ${CONDITIONAL_WEIGHT} * v_eligible_count);`);
+    expect(SHINY_RATE).toBe(1 / 512);
+    expect(schema).toContain('v_shiny := random() < (1.0 / 512);');
   });
 
   it('egg tiers (cost, incubation, probabilities)', () => {

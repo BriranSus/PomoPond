@@ -3,6 +3,7 @@ import { AlertCircle, LogIn, LogOut, UserPlus } from 'lucide-react';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { UserProfile } from '../types';
 import { AuthModalMode } from './AuthModal';
+import { UserAvatar } from './UserAvatar';
 
 interface TitleScreenProps {
   isAuthenticated: boolean;
@@ -101,17 +102,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             <div className="space-y-4">
               {/* Authenticated greeting */}
               <div className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-2xl bg-white/[0.04] border border-white/[0.07]">
-                {profile?.avatar_url ? (
-                  <img
-                    src={profile.avatar_url}
-                    alt={displayName}
-                    className="w-7 h-7 rounded-full object-cover ring-1 ring-teal-400/30"
-                  />
-                ) : (
-                  <div className="w-7 h-7 rounded-full bg-teal-500/20 border border-teal-400/30 flex items-center justify-center text-[11px] font-semibold text-teal-200">
-                    {displayName.slice(0, 1).toUpperCase()}
-                  </div>
-                )}
+                <UserAvatar
+                  avatarUrl={profile?.avatar_url}
+                  displayName={displayName}
+                  size="sm"
+                />
                 <span className="text-xs text-slate-200">
                   Welcome back,{' '}
                   <span className="font-semibold text-teal-200">
@@ -159,7 +154,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         </div>
 
         <div className="mt-6 space-y-1.5 text-[10px] text-slate-500">
-          <div>v1.2.1 · Cloud Saves, YouTube Playlists &amp; Ambient Audio</div>
+          <div>Beta v0.3.0-B · Visit Friends&apos; Tanks, Duo Timer &amp; Listen Along</div>
           <div className="flex items-center justify-center gap-3 text-slate-400">
             <a
               href={`${import.meta.env.BASE_URL}privacy.html`}

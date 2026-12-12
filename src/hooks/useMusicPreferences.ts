@@ -18,7 +18,6 @@ import {
   LoopMode,
   MusicPreferences,
   MusicProvider,
-  SavedYouTubePlaylist,
 } from '../types';
 
 export type SaveStatus = 'idle' | 'saving' | 'saved' | 'retrying' | 'error';
@@ -160,10 +159,13 @@ export function useMusicPreferences(userId: string | null) {
     cloudReadyRef.current = true;
     setLibraryStatus('ready');
     musicEngine.applyPreferences({
-      preferredProvider: loaded.preferredProvider,
+      // Always start a fresh page on the Default OST: the YouTube queue isn't restored after a
+      // reload, so resuming on YouTube would only offer an unrelated fallback preset.
+      preferredProvider: 'default',
       masterVolume: loaded.masterVolume,
-      fadeDurationMs: loaded.fadeDurationMs,
-      smoothFadeEnabled: loaded.smoothFadeEnabled !== false,
+      // Smooth fades are always on (the setting was removed from the UI)
+      fadeDurationMs: DEFAULT_MUSIC_PREFERENCES.fadeDurationMs,
+      smoothFadeEnabled: true,
       loopMode: loaded.loopMode,
       isShuffled: loaded.isShuffled,
     });
@@ -212,18 +214,6 @@ export function useMusicPreferences(userId: string | null) {
     [persist]
   );
 
-  const setFade = useCallback(
-    (enabled: boolean, durationMs: number) => {
-      musicEngine.setSmoothFadeEnabled(enabled);
-      musicEngine.setFadeDurationMs(durationMs);
-      persist(
-        { ...prefsRef.current, smoothFadeEnabled: enabled, fadeDurationMs: durationMs },
-        true
-      );
-    },
-    [persist]
-  );
-
   const setLoopMode = useCallback(
     (mode: LoopMode) => {
       musicEngine.setLoopMode(mode);
@@ -237,32 +227,6 @@ export function useMusicPreferences(userId: string | null) {
       musicEngine.setShuffle(on);
       persist({ ...prefsRef.current, isShuffled: on }, true);
     },
-    [persist]
-  );
-
-  const saveLink = useCallback(
-    (link: SavedYouTubePlaylist) =>
-      persist(
-        {
-          ...prefsRef.current,
-          savedYoutubePlaylists: [link, ...prefsRef.current.savedYoutubePlaylists],
-        },
-        true
-      ),
-    [persist]
-  );
-
-  const deleteLink = useCallback(
-    (id: string) =>
-      persist(
-        {
-          ...prefsRef.current,
-          savedYoutubePlaylists: prefsRef.current.savedYoutubePlaylists.filter(
-            (l) => l.id !== id
-          ),
-        },
-        true
-      ),
     [persist]
   );
 
@@ -311,11 +275,8 @@ export function useMusicPreferences(userId: string | null) {
     reset,
     setMasterVolume,
     setProvider,
-    setFade,
     setLoopMode,
     setShuffle,
-    saveLink,
-    deleteLink,
     playlists,
   };
 }

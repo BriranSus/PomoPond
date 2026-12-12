@@ -16,10 +16,18 @@ import { FishdexView } from './components/FishdexView';
 import { FishManagerView } from './components/FishManagerView';
 import { FriendsView } from './components/FriendsView';
 import { HatchRevealModal } from './components/HatchRevealModal';
-import { MusicPlayerBar } from './components/music/MusicPlayerBar';
+import { MusicPlayerBar, MusicRoomControls } from './components/music/MusicPlayerBar';
+import { FriendTankLoadState, FriendTankView } from './components/room/FriendTankView';
+import { RoomParticipantsBar } from './components/room/RoomParticipantsBar';
+import { useTankRoom } from './hooks/useTankRoom';
+import { tankRoom } from './room/TankRoomClient';
+import { isDuoMinutes } from './room/roomProtocol';
+import { parseYouTubeUrl } from './audio/providers/YouTubeProvider';
 import { Notice, NoticeToast, NoticeTone } from './components/NoticeToast';
 import { PomodoroWidget } from './components/PomodoroWidget';
 import { ProfileModal } from './components/ProfileModal';
+import { DevToolsPanel } from './components/DevToolsPanel';
+import { buildHatchContext, resolveTimeZone, toServerHatchContext } from './utils/gacha';
 import { TitleScreen } from './components/TitleScreen';
 import { TopBar } from './components/TopBar';
 import { EGG_BY_TIER } from './data/eggs';
@@ -43,6 +51,7 @@ import {
   buyEggRpc,
   collectOfflineGoldRpc,
   completeFocusSessionRpc,
+  fetchFriendTank,
   fetchMusicPreferences,
   fetchOrCreateGameSave,
   fetchOrCreateProfile,
@@ -127,6 +136,32 @@ export default function App() {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [notificationPermission, setNotificationPermission] =
     useState<NotificationPermissionState>(() => getNotificationPermission());
+
+  // Dev-only (npm run dev): ask the server for a Shiny on the next hatch. The server only
+  // honours it for accounts listed in pomopond_internal.dev_testers.
+  const [devForceShiny, setDevForceShiny] = useState(false);
+  const musicSnapshotRef = useRef<MusicEngineSnapshot>(musicSnapshot);
+  musicSnapshotRef.current = musicSnapshot;
+
+  // Social tank rooms (0.3.0-B): visiting a friend's tank + the live room we are in
+  const room = useTankRoom();
+  const roomRef = useRef(room);
+  roomRef.current = room;
+  const [visiting, setVisiting] = useState<UserProfile | null>(null);
+  const visitingRef = useRef<UserProfile | null>(null);
+  visitingRef.current = visiting;
+  const [friendFish, setFriendFish] = useState<OwnedFish[]>([]);
+  const [friendTank, setFriendTank] = useState<FriendTankLoadState>({ status: 'loading' });
+  /** Duo session currently driving the local focus timer (null: the timer is solo) */
+  const [duoOwnerSession, setDuoOwnerSession] = useState<string | null>(null);
+  const duoOwnerRef = useRef<string | null>(null);
+  const appliedDuoKeyRef = useRef('');
+  const registeredDuoRef = useRef<string | null>(null);
+  const signingOutRef = useRef(false);
+  const setDuoOwner = useCallback((sessionId: string | null) => {
+    duoOwnerRef.current = sessionId;
+    setDuoOwnerSession(sessionId);
+  }, []);
 
   const stateRef = useRef<GameState>(gameState);
   const sessionRef = useRef<Session | null>(session);
@@ -304,6 +339,8 @@ export default function App() {
           setGameState(createStarterGameState());
           setPendingFriendRequests(0);
           setShowProfileModal(false);
+          setVisiting(null);
+          setFriendFish([]);
           setScreenPhase('title');
           cancelMusicLoadRetry();
           resetMusic();
@@ -343,9 +380,20 @@ export default function App() {
   }, [screenPhase]);
 
   const handleSignOut = useCallback(async () => {
-    await musicEngine.stopAll();
-    setShowProfileModal(false);
-    await supabase.auth.signOut();
+    // Keeps the room effect from re-joining your own room when `visiting` is cleared below
+    signingOutRef.current = true;
+    try {
+      setVisiting(null);
+      await tankRoom.leave(false);
+      await musicEngine.stopAll();
+      setShowProfileModal(false);
+      await supabase.auth.signOut();
+    } finally {
+      signingOutRef.current = false;
+      // Sign-out failed and you are still signed in: go back to your own room
+      const { data } = await supabase.auth.getSession();
+      if (data.session) void tankRoom.enter(data.session.user.id);
+    }
   }, []);
 
   const handleMusicVolumeChanged = useCallback(
@@ -446,6 +494,7 @@ export default function App() {
         goldBonus: result.goldBonus,
         eggReadyToHatch: result.eggReady,
         eggTier: result.eggTier,
+        duoVerified: result.duoVerified,
       });
 
       let body: string;
@@ -491,10 +540,12 @@ export default function App() {
         return;
       }
 
+      // A finished Duo session hands the timer back (the break that follows is personal)
+      if (duoOwnerRef.current) setDuoOwner(null);
       if (!sessionRef.current) return;
       void applyFocusCompletion(payload, false);
     },
-    [applyFocusCompletion]
+    [applyFocusCompletion, setDuoOwner]
   );
 
   const pomodoro = useBackgroundPomodoro({
@@ -548,6 +599,220 @@ export default function App() {
     [gameState.ownedFish]
   );
 
+  // --- Social tank rooms (0.3.0-B) -------------------------------------------------------
+
+  const myUserId = session?.user.id ?? null;
+  const myDisplayName = profile?.display_name ?? null;
+  const myAvatarUrl = profile?.avatar_url ?? null;
+
+  useEffect(() => {
+    tankRoom.setServerOffset(serverTimeOffsetMs);
+  }, [serverTimeOffsetMs]);
+
+  useEffect(() => {
+    tankRoom.setIdentity(
+      myUserId && myDisplayName !== null
+        ? { userId: myUserId, displayName: myDisplayName, avatarUrl: myAvatarUrl }
+        : null
+    );
+  }, [myUserId, myDisplayName, myAvatarUrl]);
+
+  // In the game you are always in exactly one room: the friend's tank you visit, or your own
+  // (so friends can see you are online and join you).
+  const roomHostId =
+    screenPhase === 'playing' && myUserId && cloudLoaded && myDisplayName !== null
+      ? visiting?.id ?? myUserId
+      : null;
+  useEffect(() => {
+    if (roomHostId && !signingOutRef.current) void tankRoom.enter(roomHostId);
+    else void tankRoom.leave();
+  }, [roomHostId]);
+  useEffect(() => () => void tankRoom.leave(false), []);
+
+  const loadFriendTank = useCallback(async (friendId: string) => {
+    setFriendTank((prev) => (prev.status === 'ready' ? prev : { status: 'loading' }));
+    const res = await fetchFriendTank(friendId);
+    if (visitingRef.current?.id !== friendId) return; // left or switched tanks meanwhile
+    if (!res.ok) {
+      setFriendTank({ status: 'error', message: res.error });
+      return;
+    }
+    setFriendFish(res.data.fishInTank);
+    setFriendTank({
+      status: 'ready',
+      fishCount: res.data.fishInTank.length,
+      tankCapacity: res.data.tankCapacity,
+    });
+  }, []);
+
+  const visitingId = visiting?.id ?? null;
+  const { tankVersion } = room;
+  useEffect(() => {
+    if (visitingId) void loadFriendTank(visitingId);
+  }, [visitingId, tankVersion, loadFriendTank]);
+
+  const handleVisitTank = useCallback((friend: UserProfile) => {
+    setFriendFish([]);
+    setFriendTank({ status: 'loading' });
+    setVisiting(friend);
+    setActiveTab('aquarium');
+  }, []);
+
+  const handleReturnToMyTank = useCallback(() => {
+    setVisiting(null);
+    setFriendFish([]);
+  }, []);
+
+  // Host: let visitors reload the tank when the fish in it change
+  const tankSignature = useMemo(
+    () => activeFish.map((f) => `${f.id}:${f.stars}:${f.isShiny ? 1 : 0}`).join('|'),
+    [activeFish]
+  );
+  useEffect(() => {
+    tankRoom.notifyTankChanged();
+  }, [tankSignature]);
+
+  // Duo Timer: the room's shared timer drives the local focus timer, so the normal
+  // completion path (and the server's verification) credits everyone who took part.
+  const duoActive = room.isCoop && room.config.timerMode === 'duo';
+  const pomodoroTimerRef = useRef(pomodoro.timer);
+  pomodoroTimerRef.current = pomodoro.timer;
+  const { syncExternalFocus, selectPreset: selectLocalPreset } = pomodoro;
+  const { duo: roomDuo, hostId: roomHost } = room;
+
+  useEffect(() => {
+    if (!duoActive || !roomHost) {
+      // Leaving Duo mode never stops a running session: it simply continues as a solo timer
+      appliedDuoKeyRef.current = '';
+      if (duoOwnerRef.current) setDuoOwner(null);
+      return;
+    }
+    const d = roomDuo;
+    const key = `${d.sessionId}|${d.status}|${d.startedAtServerMs}|${d.remainingMs}|${d.durationSec}`;
+    if (key === appliedDuoKeyRef.current) return;
+    appliedDuoKeyRef.current = key;
+    const minutes = d.durationSec / 60;
+    if (!isDuoMinutes(minutes)) return;
+
+    if ((d.status === 'running' || d.status === 'paused') && d.sessionId) {
+      const endLocal =
+        d.status === 'running' && d.startedAtServerMs !== null
+          ? d.startedAtServerMs + d.durationSec * 1000 - serverTimeOffsetMs
+          : null;
+      if (endLocal !== null && endLocal <= Date.now() + 500) return; // already finished
+      if (registeredDuoRef.current !== d.sessionId) {
+        registeredDuoRef.current = d.sessionId;
+        const local = pomodoroTimerRef.current;
+        const replacedLocal = !duoOwnerRef.current && local.status !== 'idle';
+        const leftMs = endLocal !== null ? endLocal - Date.now() : d.remainingMs;
+        const joinedLate = d.durationSec * 1000 - leftMs > 90_000;
+        void startFocusSessionRpc(minutes, { sessionId: d.sessionId, roomHostId: roomHost }).then(
+          (res) => {
+            if (!res.ok) {
+              showNotice(
+                'error',
+                `Couldn't register this Duo session with the server, so it may not earn a reward. ${res.error}`
+              );
+            } else if (res.data?.resumed) {
+              // Page reload mid-Duo: the server kept your session, nothing was replaced or lost
+            } else if (replacedLocal) {
+              showNotice('info', 'The Duo Timer started and replaced the timer you were running.');
+            } else if (joinedLate) {
+              // (After a page reload the server resumes your Duo session: nothing is lost)
+              showNotice(
+                'info',
+                'You joined a Duo Timer that was already running. It ends together with your friends, but on your side it counts as a solo session (rewards need the full focus time, and only a Duo started together counts as a Duo).'
+              );
+            }
+          }
+        );
+      }
+      setDuoOwner(d.sessionId);
+      syncExternalFocus({
+        status: d.status,
+        presetMinutes: minutes,
+        endTime: endLocal,
+        remainingMs: d.remainingMs,
+      });
+      return;
+    }
+
+    // Idle (reset / new duration)
+    const local = pomodoroTimerRef.current;
+    if (duoOwnerRef.current) {
+      setDuoOwner(null);
+      syncExternalFocus({ status: 'idle', presetMinutes: minutes, endTime: null, remainingMs: 0 });
+    } else if (local.mode === 'focus' && local.status === 'idle' && local.presetMinutes !== minutes) {
+      selectLocalPreset(minutes);
+    }
+  }, [
+    duoActive,
+    roomDuo,
+    roomHost,
+    serverTimeOffsetMs,
+    syncExternalFocus,
+    selectLocalPreset,
+    setDuoOwner,
+    showNotice,
+  ]);
+
+  // The Duo Timer controls the local focus timer when it owns it, or when it is idle
+  const duoControlsTimer =
+    duoActive &&
+    pomodoro.timer.mode === 'focus' &&
+    (duoOwnerSession !== null || pomodoro.timer.status === 'idle');
+
+  const roomPartnerNames = useMemo(() => {
+    const others = room.participants.filter((p) => !p.isSelf).map((p) => p.displayName);
+    if (others.length <= 2) return others.join(' & ') || 'your friends';
+    return `${others.slice(0, 2).join(', ')} +${others.length - 2}`;
+  }, [room.participants]);
+
+  const handleDuoStart = useCallback(() => {
+    if (notificationPermission === 'default') {
+      requestNotificationPermission().then(setNotificationPermission);
+    }
+    tankRoom.duoCommand('start');
+  }, [notificationPermission]);
+
+  const roomHostName =
+    room.participants.find((p) => p.role === 'host')?.displayName ?? visiting?.display_name ?? 'Host';
+
+  const handleAddRoomLink = useCallback((url: string): string | null => {
+    const parsed = parseYouTubeUrl(url);
+    if (!parsed) return 'Paste a valid YouTube or YouTube Music link.';
+    if (!parsed.videoId) return 'The room queue takes single videos, not whole playlists.';
+    return tankRoom.addToJointQueue(parsed.videoId, 'YouTube video')
+      ? null
+      : 'The Joint Playlist is not active right now.';
+  }, []);
+
+  const musicRoomControls: MusicRoomControls | null = room.isCoop
+    ? {
+        onAddToJoint:
+          room.config.musicMode === 'joint'
+            ? (videoId, title) => {
+                if (tankRoom.addToJointQueue(videoId, title)) {
+                  showNotice('success', `Added “${title}” to the Joint Room Queue.`);
+                }
+              }
+            : undefined,
+        listeningAlongWith: room.listeningAlong ? roomHostName : undefined,
+        onStopListeningAlong: () => void tankRoom.setListeningAlong(false),
+      }
+    : null;
+
+  const roomBar = room.isCoop ? (
+    <RoomParticipantsBar
+      room={room}
+      onSetTimerMode={(mode) => tankRoom.setTimerMode(mode)}
+      onSetMusicMode={(mode) => tankRoom.setMusicMode(mode)}
+      onListenAlong={(on) => void tankRoom.setListeningAlong(on)}
+      onSkip={() => tankRoom.skipJointTrack()}
+      onAddLink={handleAddRoomLink}
+    />
+  ) : null;
+
   // Synced server time estimate for live 8-hour progress bar
   const syncedNowMs = nowMs + serverTimeOffsetMs;
 
@@ -600,8 +865,25 @@ export default function App() {
     const current = stateRef.current;
     if (!current.incubator || current.incubator.minutesRemaining > 0) return;
 
-    const res = await runEconomyAction(() => hatchEggRpc());
+    const snap = musicSnapshotRef.current;
+    const r = roomRef.current;
+    const others = r.participants.filter((p) => !p.isSelf);
+    const hatchContext = buildHatchContext({
+      lastSessionMinutes: current.incubator.finishedBySessionMinutes ?? 0,
+      danceMode: snap.danceMode,
+      isAudioMutedOrPaused: snap.isSilent,
+      // Informational: the server re-derives these from room heartbeats & Duo records
+      hasFriendInTank: r.isCoop && others.length > 0,
+      isSyncedWithFriend:
+        r.myMusicStatus === 'host_sync' && others.some((p) => p.musicStatus === 'host_sync'),
+      completedDuoSession: current.incubator.finishedByDuo === true,
+    });
+    const forceShiny = import.meta.env.DEV && devForceShiny;
+    const res = await runEconomyAction(() =>
+      hatchEggRpc(toServerHatchContext(hatchContext, resolveTimeZone(), forceShiny))
+    );
     if (!res) return;
+    if (forceShiny) setDevForceShiny(false);
     const species = SPECIES_BY_ID[res.fish.speciesId];
     if (!species) {
       showNotice('error', 'Hatched an unknown species. Please refresh the page.');
@@ -613,7 +895,7 @@ export default function App() {
       isNewDiscovery: res.is_new_discovery,
       placedInTank: res.placed_in_tank,
     });
-  }, [runEconomyAction, showNotice]);
+  }, [runEconomyAction, showNotice, devForceShiny]);
 
   const handleToggleInTank = useCallback(
     async (fishId: string) => {
@@ -665,7 +947,8 @@ export default function App() {
   const isOnTitle = screenPhase === 'title';
   const isEntering = screenPhase === 'entering';
   const showGameChrome = screenPhase === 'playing';
-  const aquariumFish = session && cloudLoaded ? activeFish : TITLE_PREVIEW_FISH;
+  const aquariumFish =
+    session && cloudLoaded ? (visiting ? friendFish : activeFish) : TITLE_PREVIEW_FISH;
 
   return (
     <div className="relative flex flex-col h-screen w-screen overflow-hidden bg-[#081217] text-slate-100">
@@ -677,7 +960,7 @@ export default function App() {
             : 'scale-100 blur-0 brightness-100'
         }`}
       >
-        <AquariumCanvas activeFish={aquariumFish} />
+        <AquariumCanvas activeFish={aquariumFish} danceMode={musicSnapshot.danceMode} />
       </div>
 
       {/* Title Screen Overlay (rendered until Fade & Zoom completes) */}
@@ -731,24 +1014,50 @@ export default function App() {
           <main className="relative flex-1 overflow-hidden">
             {/* Aquarium View Overlay: Docked Focus Timer + Incubator */}
             {activeTab === 'aquarium' && (
-              <div className="relative z-10 h-full pointer-events-none p-4 sm:p-6 flex flex-col justify-between">
-                <div className="pointer-events-auto">
-                  <PomodoroWidget
-                    timer={pomodoro.timer}
-                    displayRemainingMs={pomodoro.displayRemainingMs}
-                    progressRatio={pomodoro.progressRatio}
-                    incubator={gameState.incubator}
-                    notificationPermission={notificationPermission}
-                    onSelectPreset={pomodoro.selectPreset}
-                    onSelectMode={pomodoro.selectMode}
-                    onSkipBreak={pomodoro.skipBreak}
-                    onStart={handleStartFocus}
-                    onPause={pomodoro.pause}
-                    onReset={pomodoro.reset}
-                    onHatch={handleHatch}
-                    onOpenShop={() => setActiveTab('shop')}
-                    onRequestNotifications={handleRequestNotifications}
-                  />
+              // Scrolls on small screens, where the room cards stack above the timer; the bottom
+              // padding keeps the timer clear of the fixed music bar
+              <div className="relative z-10 h-full pointer-events-none overflow-y-auto overscroll-contain lg:overflow-visible p-4 sm:p-6 pb-28 sm:pb-28 lg:pb-6">
+                <div className="flex flex-col lg:flex-row lg:items-start gap-3">
+                  <div className="pointer-events-auto order-2 lg:order-1 shrink-0">
+                    <PomodoroWidget
+                      timer={pomodoro.timer}
+                      displayRemainingMs={pomodoro.displayRemainingMs}
+                      progressRatio={pomodoro.progressRatio}
+                      incubator={gameState.incubator}
+                      notificationPermission={notificationPermission}
+                      onSelectPreset={
+                        duoControlsTimer
+                          ? (minutes) => tankRoom.duoCommand('set_duration', minutes)
+                          : pomodoro.selectPreset
+                      }
+                      onSelectMode={pomodoro.selectMode}
+                      onSkipBreak={pomodoro.skipBreak}
+                      onStart={duoControlsTimer ? handleDuoStart : handleStartFocus}
+                      onPause={duoControlsTimer ? () => tankRoom.duoCommand('pause') : pomodoro.pause}
+                      onReset={duoControlsTimer ? () => tankRoom.duoCommand('reset') : pomodoro.reset}
+                      onHatch={handleHatch}
+                      onOpenShop={() => setActiveTab('shop')}
+                      onRequestNotifications={handleRequestNotifications}
+                      duo={duoControlsTimer ? { partnerNames: roomPartnerNames } : null}
+                    />
+                  </div>
+                  {(visiting || roomBar) && (
+                    <div className="order-1 lg:order-2 flex-1 min-w-0 flex flex-col items-center lg:items-end">
+                      {visiting ? (
+                        <FriendTankView
+                          friend={visiting}
+                          room={room}
+                          tank={friendTank}
+                          onReturn={handleReturnToMyTank}
+                          onReloadTank={() => void loadFriendTank(visiting.id)}
+                        >
+                          {roomBar}
+                        </FriendTankView>
+                      ) : (
+                        <div className="pointer-events-auto w-full max-w-[420px]">{roomBar}</div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -780,6 +1089,7 @@ export default function App() {
                   <FriendsView
                     currentUserId={session.user.id}
                     onPendingCountChange={setPendingFriendRequests}
+                    onVisitTank={handleVisitTank}
                   />
                 )}
               </div>
@@ -804,6 +1114,10 @@ export default function App() {
                         ? 'Break finished — ready to start your next focus session.'
                         : completionToast.rewardError
                         ? `${completionToast.rewardError} ${breakHintFor(completionToast.nextMode)}`
+                        : completionToast.duoVerified && completionToast.goldBonus > 0
+                        ? `Duo session complete. Earned +${completionToast.goldBonus} Gold. ${breakHintFor(completionToast.nextMode)}`
+                        : completionToast.duoVerified && !completionToast.eggReadyToHatch
+                        ? `Duo session complete. Applied -${completionToast.creditedMinutes}m to incubator. ${breakHintFor(completionToast.nextMode)}`
                         : completionToast.goldBonus > 0
                         ? `Earned +${completionToast.goldBonus} Gold. ${breakHintFor(completionToast.nextMode)}`
                         : completionToast.eggReadyToHatch
@@ -907,6 +1221,7 @@ export default function App() {
             onVolumeChanged={handleMusicVolumeChanged}
             onMuteToggled={handleMusicMuteToggled}
             onNotify={showNotice}
+            room={musicRoomControls}
           />
 
           {/* Specimen Hatch Reveal Modal */}
@@ -919,10 +1234,28 @@ export default function App() {
           {showProfileModal && profile && (
             <ProfileModal
               profile={profile}
+              fishdex={gameState.fishdex}
               email={session?.user.email}
               onProfileUpdated={setProfile}
               onSignOut={handleSignOut}
               onClose={() => setShowProfileModal(false)}
+            />
+          )}
+
+          {/* Dev-only tools (never rendered in production builds) */}
+          {import.meta.env.DEV && (
+            <DevToolsPanel
+              forceShiny={devForceShiny}
+              onForceShinyChange={setDevForceShiny}
+              snapshot={musicSnapshot}
+              lastSessionMinutes={gameState.incubator?.finishedBySessionMinutes ?? 0}
+              friend={{
+                inTank: room.isCoop && room.participants.some((p) => !p.isSelf),
+                synced:
+                  room.myMusicStatus === 'host_sync' &&
+                  room.participants.some((p) => !p.isSelf && p.musicStatus === 'host_sync'),
+                duo: gameState.incubator?.finishedByDuo === true,
+              }}
             />
           )}
 

@@ -1,8 +1,17 @@
 -- ============================================================================
--- PomoPond v1.2.1 — Supabase Schema, RLS, Storage & Server-Authoritative RPCs
+-- PomoPond Beta 0.3.0-B — Supabase Schema, RLS, Storage & Server-Authoritative RPCs
 --
 -- Run this entire script in the Supabase SQL Editor. It is idempotent and safe
--- to re-run, and it upgrades an existing v1.1 / v1.2 database in place:
+-- to re-run, and it upgrades an existing v1.1 / v1.2 / v1.2.1 / 0.3.0-A database in place:
+--   * Beta 0.3.0-B: accepted friends can read (never write) each other's game_saves to
+--     visit their tank; private Realtime rooms "tank:<host user id>" restricted to the
+--     host and their accepted friends; Duo Timer sessions verified server-side; the
+--     friend hatch conditions (Buddy Loach, Harmony Ray, Covenant Dragon) now use
+--     server-side room presence and Duo records. The hatch time zone moves out of
+--     game_saves into a private table so friends cannot read it.
+--   * Beta 0.3.0-A: 15 conditional fish (catalog now 30 species), server-side
+--     hatch conditions, 1/512 cosmetic Shiny fish, Shiny-preserving merges and
+--     validated "fish:<species>[:shiny]" profile avatars.
 --   * music_preferences moves from public.profiles (readable by every signed-in
 --     user) into the owner-only public.user_settings table (data is copied).
 --   * public.game_saves becomes read-only for clients. Every economy mutation
@@ -80,6 +89,62 @@ create table if not exists public.game_saves (
 
 alter table public.game_saves add column if not exists active_focus jsonb;
 
+-- The player's IANA time zone for time-based hatch conditions. It may change at most once
+-- per 24 hours, so a modified client cannot pick a zone per hatch. 0.3.0-B keeps it in the
+-- private schema: friends can read game_saves now, and a time zone is personal data.
+create table if not exists pomopond_internal.player_clock (
+  user_id uuid primary key references public.game_saves(user_id) on delete cascade,
+  time_zone text not null,
+  time_zone_set_at timestamptz not null default now()
+);
+revoke all on pomopond_internal.player_clock from public, anon, authenticated;
+
+-- Upgrade path from 0.3.0-A (time zone columns on game_saves): copy, then drop the columns.
+do $$
+begin
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'game_saves' and column_name = 'time_zone'
+  ) then
+    execute $copy$
+      insert into pomopond_internal.player_clock (user_id, time_zone, time_zone_set_at)
+      select gs.user_id, gs.time_zone, coalesce(gs.time_zone_set_at, now())
+      from public.game_saves gs
+      where gs.time_zone is not null
+      on conflict (user_id) do nothing
+    $copy$;
+    execute 'alter table public.game_saves drop column time_zone';
+  end if;
+  execute 'alter table public.game_saves drop column if exists time_zone_set_at';
+end;
+$$;
+
+-- 0.3.0-B: Duo Timer sessions. Every participant registers the shared session id when the
+-- Duo Timer starts; complete_focus_session marks it finished for a Duo verified with a friend.
+create table if not exists pomopond_internal.duo_focus (
+  session_id uuid not null,
+  user_id uuid not null references public.game_saves(user_id) on delete cascade,
+  room_host_id uuid not null,
+  minutes integer not null,
+  started_at timestamptz not null default now(),
+  completed_at timestamptz,
+  primary key (session_id, user_id)
+);
+create index if not exists idx_duo_focus_started on pomopond_internal.duo_focus(started_at);
+revoke all on pomopond_internal.duo_focus from public, anon, authenticated;
+
+-- 0.3.0-B: server-side room presence heartbeat (sent by clients that share a live tank room).
+-- Realtime Presence itself is not visible to SQL, so the friend hatch conditions use this.
+create table if not exists pomopond_internal.room_presence (
+  user_id uuid primary key references public.game_saves(user_id) on delete cascade,
+  room_host_id uuid not null,
+  music_status text not null default 'none'
+    check (music_status in ('none', 'host_sync', 'own_music')),
+  last_seen timestamptz not null default now()
+);
+create index if not exists idx_room_presence_room on pomopond_internal.room_presence(room_host_id);
+revoke all on pomopond_internal.room_presence from public, anon, authenticated;
+
 -- ----------------------------------------------------------------------------
 -- 4. FRIENDSHIPS
 -- ----------------------------------------------------------------------------
@@ -102,31 +167,60 @@ create index if not exists idx_friendships_addressee on public.friendships(addre
 create table if not exists public.fish_species (
   id text primary key,
   rarity text not null check (rarity in ('common', 'uncommon', 'rare', 'epic', 'legendary')),
-  sub_rarity text not null check (sub_rarity in ('standard', 'variant', 'rare-in-tier')),
+  sub_rarity text not null,
   base_gold_per_hour numeric not null check (base_gold_per_hour >= 0),
-  constraint fish_species_unique_slot unique (rarity, sub_rarity)
+  condition_id text
 );
 
-insert into public.fish_species (id, rarity, sub_rarity, base_gold_per_hour) values
-  ('guppy',             'common',    'standard',     10),
-  ('neon-tetra',        'common',    'variant',      15),
-  ('albino-corydoras',  'common',    'rare-in-tier', 22),
-  ('clownfish',         'uncommon',  'standard',     45),
-  ('blue-tang',         'uncommon',  'variant',      65),
-  ('mandarin-dragonet', 'uncommon',  'rare-in-tier', 90),
-  ('seahorse',          'rare',      'standard',     180),
-  ('lionfish',          'rare',      'variant',      250),
-  ('leafy-seadragon',   'rare',      'rare-in-tier', 340),
-  ('manta-ray',         'epic',      'standard',     700),
-  ('moon-jellyfish',    'epic',      'variant',      950),
-  ('giant-oarfish',     'epic',      'rare-in-tier', 1300),
-  ('coelacanth',        'legendary', 'standard',     3000),
-  ('ghost-leviathan',   'legendary', 'variant',      4200),
-  ('celestial-koi',     'legendary', 'rare-in-tier', 6000)
+-- 0.3.0-A upgrade: conditional species share a tier with the three base slots
+alter table public.fish_species add column if not exists condition_id text;
+alter table public.fish_species drop constraint if exists fish_species_unique_slot;
+alter table public.fish_species drop constraint if exists fish_species_sub_rarity_check;
+alter table public.fish_species add constraint fish_species_sub_rarity_check
+  check (sub_rarity in ('standard', 'variant', 'rare-in-tier', 'conditional'));
+alter table public.fish_species drop constraint if exists fish_species_condition_check;
+alter table public.fish_species add constraint fish_species_condition_check
+  check ((sub_rarity = 'conditional') = (condition_id is not null));
+create unique index if not exists fish_species_base_slot
+  on public.fish_species (rarity, sub_rarity)
+  where sub_rarity <> 'conditional';
+
+insert into public.fish_species (id, rarity, sub_rarity, base_gold_per_hour, condition_id) values
+  ('guppy',             'common',    'standard',     10,   null),
+  ('neon-tetra',        'common',    'variant',      15,   null),
+  ('albino-corydoras',  'common',    'rare-in-tier', 22,   null),
+  ('clownfish',         'uncommon',  'standard',     45,   null),
+  ('blue-tang',         'uncommon',  'variant',      65,   null),
+  ('mandarin-dragonet', 'uncommon',  'rare-in-tier', 90,   null),
+  ('seahorse',          'rare',      'standard',     180,  null),
+  ('lionfish',          'rare',      'variant',      250,  null),
+  ('leafy-seadragon',   'rare',      'rare-in-tier', 340,  null),
+  ('manta-ray',         'epic',      'standard',     700,  null),
+  ('moon-jellyfish',    'epic',      'variant',      950,  null),
+  ('giant-oarfish',     'epic',      'rare-in-tier', 1300, null),
+  ('coelacanth',        'legendary', 'standard',     3000, null),
+  ('ghost-leviathan',   'legendary', 'variant',      4200, null),
+  ('celestial-koi',     'legendary', 'rare-in-tier', 6000, null),
+  ('dawn-minnow',          'common',    'conditional', 16,   'dawn'),
+  ('weekend-betta',        'common',    'conditional', 18,   'weekend'),
+  ('rhythm-rasbora',       'common',    'conditional', 20,   'bounce-tempo'),
+  ('midnight-lanternfish', 'uncommon',  'conditional', 60,   'midnight'),
+  ('buddy-loach',          'uncommon',  'conditional', 70,   'friend-in-tank'),
+  ('first-tide-shrimp',    'uncommon',  'conditional', 80,   'calendar-turn'),
+  ('sunbeam-angelfish',    'rare',      'conditional', 220,  'midday'),
+  ('turbo-triggerfish',    'rare',      'conditional', 270,  'spin-tempo'),
+  ('silent-monkfish',      'rare',      'conditional', 310,  'silence'),
+  ('abyssal-nautilus',     'epic',      'conditional', 850,  'long-dive'),
+  ('harmony-ray',          'epic',      'conditional', 1000, 'friend-sync'),
+  ('solstice-jelly',       'epic',      'conditional', 1180, 'mirror-date'),
+  ('eclipse-koi',          'legendary', 'conditional', 3800, 'twilight'),
+  ('hyperdrive-leviathan', 'legendary', 'conditional', 4600, 'hyperdrive'),
+  ('covenant-dragon',      'legendary', 'conditional', 5400, 'duo-vigil')
 on conflict (id) do update
   set rarity = excluded.rarity,
       sub_rarity = excluded.sub_rarity,
-      base_gold_per_hour = excluded.base_gold_per_hour;
+      base_gold_per_hour = excluded.base_gold_per_hour,
+      condition_id = excluded.condition_id;
 
 create table if not exists public.egg_tiers (
   tier text primary key check (tier in ('common', 'uncommon', 'rare', 'epic', 'legendary')),
@@ -325,11 +419,34 @@ create policy "Users can read own game save"
   to authenticated
   using (auth.uid() = user_id);
 
+-- 0.3.0-B: accepted friends may READ a save (to visit that tank). Pending, declined or
+-- removed friendships give no access. Policies are OR-ed with the owner policy above.
+drop policy if exists "Friends can view game saves" on public.game_saves;
+create policy "Friends can view game saves"
+  on public.game_saves for select
+  to authenticated
+  using (
+    exists (
+      select 1
+      from public.friendships f
+      where f.status = 'accepted'
+        and (
+          (f.requester_id = auth.uid() and f.addressee_id = game_saves.user_id)
+          or (f.addressee_id = auth.uid() and f.requester_id = game_saves.user_id)
+        )
+    )
+  );
+
 drop policy if exists "Users can insert own game save" on public.game_saves;
 drop policy if exists "Users can update own game save" on public.game_saves;
 drop policy if exists "Users can delete own game save" on public.game_saves;
 
+-- Writes: there is no INSERT / UPDATE / DELETE policy and no privilege for clients at all,
+-- so nobody (not even the owner, auth.uid() = user_id) can write a save directly. Every
+-- change goes through the SECURITY DEFINER RPCs below, which only ever touch the caller's
+-- own row. This is stricter than an "auth.uid() = user_id" write policy.
 revoke insert, update, delete on public.game_saves from anon, authenticated;
+revoke select on public.game_saves from anon;
 grant select on public.game_saves to authenticated;
 
 -- Friendships
@@ -503,6 +620,110 @@ begin
 end;
 $$;
 
+-- True when a and b are accepted friends (either direction).
+create or replace function pomopond_internal.are_friends(p_a uuid, p_b uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select p_a is not null and p_b is not null and p_a <> p_b and exists (
+    select 1
+    from public.friendships f
+    where f.status = 'accepted'
+      and (
+        (f.requester_id = p_a and f.addressee_id = p_b)
+        or (f.requester_id = p_b and f.addressee_id = p_a)
+      )
+  );
+$$;
+
+-- True when the caller may be in the tank room of p_host: their own room, or an accepted
+-- friend's room.
+create or replace function pomopond_internal.can_enter_room(p_host uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select auth.uid() is not null
+     and p_host is not null
+     and (p_host = auth.uid() or pomopond_internal.are_friends(auth.uid(), p_host));
+$$;
+
+-- Parses '<uuid>' text without raising (NULL when malformed).
+create or replace function pomopond_internal.try_uuid(p_text text)
+returns uuid
+language sql
+immutable
+as $$
+  select case
+    when p_text ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      then p_text::uuid
+    else null
+  end;
+$$;
+
+-- Accounts allowed to use the dev-only "force Shiny" switch. Lives in the private schema,
+-- so it can only be edited from the SQL Editor:
+--   insert into pomopond_internal.dev_testers (user_id) values ('<your auth user id>');
+-- Everyone else always rolls the production 1/512 Shiny rate.
+create table if not exists pomopond_internal.dev_testers (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+revoke all on pomopond_internal.dev_testers from public, anon, authenticated;
+
+-- The 15 hatch conditions (mirror of isConditionMet in src/utils/gacha.ts).
+-- p_local is the hatch moment in the player's own time zone.
+create or replace function pomopond_internal.hatch_condition_met(
+  p_condition text,
+  p_local timestamp,
+  p_session_minutes integer,
+  p_dance text,
+  p_silent boolean,
+  p_friend boolean,
+  p_synced boolean,
+  p_duo boolean
+)
+returns boolean
+language plpgsql
+immutable
+set search_path = public
+as $$
+declare
+  v_hour integer := extract(hour from p_local)::integer;
+  v_dow integer := extract(dow from p_local)::integer; -- 0 = Sunday
+  v_day integer := extract(day from p_local)::integer;
+  v_month integer := extract(month from p_local)::integer;
+  v_last_day boolean := extract(month from (p_local::date + 1)) <> extract(month from p_local);
+  v_dance text := case when coalesce(p_silent, false) then 'normal' else coalesce(p_dance, 'normal') end;
+  v_long boolean := coalesce(p_session_minutes, 0) >= 50;
+  v_night boolean := v_hour >= 20 or v_hour < 4;
+begin
+  return case p_condition
+    when 'dawn'           then v_hour >= 5 and v_hour < 8
+    when 'weekend'        then v_dow in (0, 6)
+    when 'bounce-tempo'   then v_dance = 'bounce'
+    when 'midnight'       then v_hour >= 22 or v_hour < 4
+    when 'friend-in-tank' then coalesce(p_friend, false)
+    when 'calendar-turn'  then v_day in (1, 15) or v_last_day
+    when 'midday'         then v_hour >= 12 and v_hour < 14
+    when 'spin-tempo'     then v_dance = 'spin'
+    when 'silence'        then coalesce(p_silent, false)
+    when 'long-dive'      then v_long
+    when 'friend-sync'    then coalesce(p_friend, false) and coalesce(p_synced, false)
+    when 'mirror-date'    then v_month = v_day or v_day in (11, 22)
+    when 'twilight'       then (v_hour >= 17 and v_hour < 19) or (v_long and v_night)
+    when 'hyperdrive'     then v_long and v_dance = 'spin'
+    when 'duo-vigil'      then coalesce(p_friend, false) and coalesce(p_duo, false)
+    else false
+  end;
+end;
+$$;
+
 revoke all on all functions in schema pomopond_internal from public;
 
 -- ----------------------------------------------------------------------------
@@ -596,7 +817,11 @@ end;
 $$;
 
 -- Records the server-side start of a focus session so completion can be verified.
-create or replace function public.start_focus_session(p_minutes integer)
+-- 0.3.0-B: p_duo = { sessionId, roomHostId } registers this start as part of a Duo Timer
+-- session in that tank room (the caller's own room or an accepted friend's).
+drop function if exists public.start_focus_session(integer);
+
+create or replace function public.start_focus_session(p_minutes integer, p_duo jsonb default null)
 returns jsonb
 language plpgsql
 security definer
@@ -604,19 +829,82 @@ set search_path = public
 as $$
 declare
   v_save public.game_saves;
+  v_session uuid;
+  v_host uuid;
+  v_duo_registered boolean := false;
 begin
   if p_minutes is null or p_minutes not in (15, 25, 50) then
     raise exception 'Invalid focus duration' using errcode = 'P0001';
   end if;
 
+  if p_duo is not null and jsonb_typeof(p_duo) = 'object' then
+    v_session := pomopond_internal.try_uuid(p_duo ->> 'sessionId');
+    v_host := pomopond_internal.try_uuid(p_duo ->> 'roomHostId');
+    if v_session is null or v_host is null then
+      raise exception 'Invalid Duo session' using errcode = 'P0001';
+    end if;
+    if not pomopond_internal.can_enter_room(v_host) then
+      raise exception 'Not allowed in this tank room' using errcode = '42501';
+    end if;
+  end if;
+
   v_save := pomopond_internal.lock_save();
+
+  -- Idempotent Duo re-registration (page reload / second tab mid-Duo): the caller is already
+  -- running exactly this Duo session, so keep its original start instead of restarting it
+  if v_session is not null
+     and coalesce((v_save.active_focus ->> 'duo')::boolean, false)
+     and (v_save.active_focus ->> 'minutes')::integer = p_minutes
+     and exists (
+       select 1 from pomopond_internal.duo_focus d
+       where d.session_id = v_session
+         and d.user_id = v_save.user_id
+         and d.room_host_id = v_host
+         and d.minutes = p_minutes
+         and d.completed_at is null
+         and d.started_at = (v_save.active_focus ->> 'startedAt')::timestamptz
+     ) then
+    return jsonb_build_object(
+      'started_at', v_save.active_focus -> 'startedAt',
+      'minutes', p_minutes,
+      'duo', true,
+      'resumed', true
+    );
+  end if;
+
+  -- Friends can read game_saves, so the Duo session id is never stored there: completion
+  -- finds the caller's duo_focus row by its start time instead.
   v_save.active_focus := jsonb_build_object(
     'startedAt', to_jsonb(now()),
     'minutes', p_minutes
   );
+  if v_session is not null then
+    delete from pomopond_internal.duo_focus where started_at < now() - interval '2 days';
+    -- Single use: a Duo session the caller already finished cannot be registered again
+    -- (that start simply counts as a solo session)
+    if exists (
+      select 1 from pomopond_internal.duo_focus
+      where session_id = v_session and user_id = v_save.user_id and completed_at is not null
+    ) then
+      v_duo_registered := false;
+    else
+      insert into pomopond_internal.duo_focus (session_id, user_id, room_host_id, minutes, started_at)
+      values (v_session, v_save.user_id, v_host, p_minutes, now())
+      on conflict (session_id, user_id) do update
+        set room_host_id = excluded.room_host_id,
+            minutes = excluded.minutes,
+            started_at = excluded.started_at;
+      v_save.active_focus := v_save.active_focus || jsonb_build_object('duo', true);
+      v_duo_registered := true;
+    end if;
+  end if;
   v_save := pomopond_internal.write_save(v_save);
 
-  return jsonb_build_object('started_at', v_save.active_focus -> 'startedAt', 'minutes', p_minutes);
+  return jsonb_build_object(
+    'started_at', v_save.active_focus -> 'startedAt',
+    'minutes', p_minutes,
+    'duo', v_duo_registered
+  );
 end;
 $$;
 
@@ -640,6 +928,8 @@ declare
   v_egg_ready boolean := false;
   v_egg_tier text := null;
   v_remaining integer;
+  v_duo pomopond_internal.duo_focus;
+  v_duo_verified boolean := false;
 begin
   v_save := pomopond_internal.lock_save();
 
@@ -661,6 +951,40 @@ begin
     );
   end if;
 
+  -- Duo Timer: verified when an accepted friend registered the same session, in the same
+  -- room, with the same length, started within 2 minutes of the caller, and either already
+  -- completed it or is still running exactly that session. Each registration counts once.
+  if coalesce((v_save.active_focus ->> 'duo')::boolean, false) then
+    select * into v_duo
+    from pomopond_internal.duo_focus
+    where user_id = v_save.user_id
+      and completed_at is null
+      and started_at = v_started
+    limit 1;
+
+    if found then
+      update pomopond_internal.duo_focus
+      set completed_at = now()
+      where session_id = v_duo.session_id and user_id = v_save.user_id;
+
+      v_duo_verified := exists (
+        select 1
+        from pomopond_internal.duo_focus d
+        left join public.game_saves partner on partner.user_id = d.user_id
+        where d.session_id = v_duo.session_id
+          and d.room_host_id = v_duo.room_host_id
+          and d.user_id <> v_save.user_id
+          and d.minutes = v_minutes
+          and abs(extract(epoch from (d.started_at - v_duo.started_at))) <= 120
+          and pomopond_internal.are_friends(v_save.user_id, d.user_id)
+          and (
+            d.completed_at is not null
+            or (partner.active_focus ->> 'startedAt')::timestamptz = d.started_at
+          )
+      );
+    end if;
+  end if;
+
   v_save.active_focus := null;
 
   if v_save.incubator is not null
@@ -669,6 +993,12 @@ begin
     v_remaining := greatest(0, (v_save.incubator ->> 'minutesRemaining')::integer - v_minutes);
     v_save.incubator := jsonb_set(v_save.incubator, '{minutesRemaining}', to_jsonb(v_remaining));
     v_egg_ready := v_remaining <= 0;
+    if v_egg_ready then
+      -- Hatch conditions (e.g. Abyssal Nautilus, Covenant Dragon) look at the session that
+      -- finished the egg
+      v_save.incubator := jsonb_set(v_save.incubator, '{finishedBySessionMinutes}', to_jsonb(v_minutes));
+      v_save.incubator := jsonb_set(v_save.incubator, '{finishedByDuo}', to_jsonb(v_duo_verified));
+    end if;
   else
     v_gold_bonus := 25;
     v_save.gold := v_save.gold + v_gold_bonus;
@@ -690,13 +1020,118 @@ begin
     'gold_bonus', v_gold_bonus,
     'egg_ready', v_egg_ready,
     'egg_tier', v_egg_tier,
-    'minutes_remaining', v_remaining
+    'minutes_remaining', v_remaining,
+    'duo_verified', v_duo_verified
   );
 end;
 $$;
 
--- Server-side 2-step gacha: rarity from the egg table, then sub-rarity 70/25/5.
-create or replace function public.hatch_egg()
+-- 0.3.0-B: heartbeat for clients that share a live tank room with someone else. The friend
+-- hatch conditions read it (a row older than 90 seconds no longer counts).
+-- p_music_status: 'none' | 'host_sync' (playing the room's music) | 'own_music'.
+create or replace function public.room_heartbeat(p_room_host uuid, p_music_status text default 'none')
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_status text := case
+    when p_music_status in ('none', 'host_sync', 'own_music') then p_music_status
+    else 'none'
+  end;
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated' using errcode = '28000';
+  end if;
+  if not pomopond_internal.can_enter_room(p_room_host) then
+    raise exception 'Not allowed in this tank room' using errcode = '42501';
+  end if;
+  -- Make sure the caller's save exists (room_presence references it)
+  perform pomopond_internal.lock_save();
+
+  insert into pomopond_internal.room_presence (user_id, room_host_id, music_status, last_seen)
+  values (v_uid, p_room_host, v_status, now())
+  on conflict (user_id) do update
+    set room_host_id = excluded.room_host_id,
+        music_status = excluded.music_status,
+        last_seen = excluded.last_seen;
+
+  return jsonb_build_object('ok', true, 'room_host_id', p_room_host, 'music_status', v_status);
+end;
+$$;
+
+create or replace function public.room_leave()
+returns void
+language sql
+security definer
+set search_path = public
+as $$
+  delete from pomopond_internal.room_presence where user_id = auth.uid();
+$$;
+
+-- 0.3.0-B: Realtime authorization for the private "tank:<host user id>" rooms. Used by the
+-- RLS policies on realtime.messages below: only the host and the host's accepted friends
+-- may join, track presence in, or broadcast to a tank room.
+create or replace function public.can_join_tank_room(p_topic text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select coalesce(
+    p_topic like 'tank:%'
+      and pomopond_internal.can_enter_room(pomopond_internal.try_uuid(substr(p_topic, 6))),
+    false
+  );
+$$;
+
+do $$
+begin
+  if to_regclass('realtime.messages') is not null then
+    execute 'drop policy if exists "PomoPond tank rooms: receive" on realtime.messages';
+    execute $p$
+      create policy "PomoPond tank rooms: receive"
+        on realtime.messages for select
+        to authenticated
+        using (
+          realtime.messages.extension in ('broadcast', 'presence')
+          and public.can_join_tank_room(realtime.topic())
+        )
+    $p$;
+    execute 'drop policy if exists "PomoPond tank rooms: send" on realtime.messages';
+    execute $p$
+      create policy "PomoPond tank rooms: send"
+        on realtime.messages for insert
+        to authenticated
+        with check (
+          realtime.messages.extension in ('broadcast', 'presence')
+          and public.can_join_tank_room(realtime.topic())
+        )
+    $p$;
+  else
+    raise notice 'realtime.messages not found: tank room policies skipped (enable Realtime first).';
+  end if;
+end;
+$$;
+
+-- Server-side gacha (Beta 0.3.0-A):
+--   1. rarity from the egg table;
+--   2. species inside that tier: the three base slots weigh 70 / 25 / 5 and every
+--      conditional species whose condition is met right now adds a weight of 30;
+--   3. an independent, purely cosmetic Shiny roll at 1/512.
+-- p_context (all optional) = { timeZone, danceMode, isAudioMutedOrPaused,
+--   hasFriendInTank, isSyncedWithFriend, completedDuoSession, forceShiny }.
+-- The server uses its own clock and its own record of the session that finished the
+-- egg; from the client it only takes the time zone (pinned, changeable once per 24h)
+-- and the audio state. The three friend flags sent by the client are IGNORED: since
+-- 0.3.0-B the server derives them from room_presence heartbeats (both friends must be in
+-- the same live tank room) and from the verified Duo record on the incubator.
+drop function if exists public.hatch_egg();
+
+create or replace function public.hatch_egg(p_context jsonb default '{}'::jsonb)
 returns jsonb
 language plpgsql
 security definer
@@ -705,15 +1140,31 @@ as $$
 declare
   v_save public.game_saves;
   v_egg public.egg_tiers;
+  v_ctx jsonb;
+  v_tz text;
+  v_local timestamp;
+  v_dance text;
+  v_silent boolean;
+  v_friend boolean;
+  v_synced boolean;
+  v_duo boolean;
+  v_session_minutes integer;
+  v_eligible text[];
+  v_eligible_count integer;
   v_roll numeric;
   v_rarity text;
   v_sub text;
   v_species_id text;
+  v_shiny boolean;
   v_active integer;
   v_placed boolean;
   v_fish jsonb;
   v_dex jsonb;
   v_is_new boolean;
+  v_clock pomopond_internal.player_clock;
+  v_room uuid;
+  v_my_music text;
+  v_friend_synced boolean;
 begin
   v_save := pomopond_internal.lock_save();
 
@@ -729,6 +1180,62 @@ begin
     raise exception 'Unknown egg tier' using errcode = 'P0001';
   end if;
 
+  -- Hatch context ---------------------------------------------------------------
+  v_ctx := case when jsonb_typeof(p_context) = 'object' then p_context else '{}'::jsonb end;
+
+  v_tz := v_ctx ->> 'timeZone';
+  if v_tz is null or length(v_tz) > 64
+     or not exists (select 1 from pg_timezone_names where name = v_tz) then
+    v_tz := null;
+  end if;
+  -- Use the stored zone; accept a different one only if the stored zone is 24h+ old
+  select * into v_clock from pomopond_internal.player_clock pc where pc.user_id = v_save.user_id;
+  if v_clock.time_zone is not null
+     and (v_tz is null
+          or (v_tz <> v_clock.time_zone and v_clock.time_zone_set_at > now() - interval '24 hours')) then
+    v_tz := v_clock.time_zone;
+  elsif v_tz is not null and v_tz is distinct from v_clock.time_zone then
+    insert into pomopond_internal.player_clock (user_id, time_zone, time_zone_set_at)
+    values (v_save.user_id, v_tz, now())
+    on conflict (user_id) do update
+      set time_zone = excluded.time_zone, time_zone_set_at = excluded.time_zone_set_at;
+  end if;
+  v_tz := coalesce(v_tz, 'UTC');
+  v_local := now() at time zone v_tz;
+
+  v_silent := (v_ctx -> 'isAudioMutedOrPaused') = 'true'::jsonb;
+  v_dance := v_ctx ->> 'danceMode';
+  if v_silent or v_dance is null or v_dance not in ('bounce', 'spin') then
+    v_dance := 'normal';
+  end if;
+
+  -- Friend conditions (0.3.0-B), all derived server-side:
+  --   hasFriendInTank    = the caller and an accepted friend both sent a room heartbeat for
+  --                        the same tank room within the last 90 seconds;
+  --   isSyncedWithFriend = both of them report 'host_sync' (listening to the room's music);
+  --   completedDuoSession = the session that finished this egg was a verified Duo session.
+  select rp.room_host_id, rp.music_status into v_room, v_my_music
+  from pomopond_internal.room_presence rp
+  where rp.user_id = v_save.user_id
+    and rp.last_seen > now() - interval '90 seconds';
+
+  v_friend := false;
+  v_synced := false;
+  if v_room is not null then
+    select count(*) > 0, coalesce(bool_or(rp.music_status = 'host_sync'), false)
+      into v_friend, v_friend_synced
+    from pomopond_internal.room_presence rp
+    where rp.room_host_id = v_room
+      and rp.user_id <> v_save.user_id
+      and rp.last_seen > now() - interval '90 seconds'
+      and pomopond_internal.are_friends(v_save.user_id, rp.user_id);
+    v_synced := v_friend and v_my_music = 'host_sync' and v_friend_synced;
+  end if;
+  v_duo := coalesce((v_save.incubator ->> 'finishedByDuo')::boolean, false);
+
+  v_session_minutes := coalesce((v_save.incubator ->> 'finishedBySessionMinutes')::integer, 0);
+
+  -- 1. Rarity -------------------------------------------------------------------
   v_roll := random() * (v_egg.p_common + v_egg.p_uncommon + v_egg.p_rare + v_egg.p_epic + v_egg.p_legendary);
   if v_roll < v_egg.p_common then
     v_rarity := 'common';
@@ -742,20 +1249,41 @@ begin
     v_rarity := 'legendary';
   end if;
 
-  v_roll := random() * 100;
-  if v_roll < 70 then
-    v_sub := 'standard';
-  elsif v_roll < 95 then
-    v_sub := 'variant';
-  else
-    v_sub := 'rare-in-tier';
-  end if;
-
-  select fs.id into v_species_id
+  -- 2. Species: base slots 70/25/5 + 30 per eligible conditional species --------
+  select coalesce(array_agg(fs.id order by fs.id), '{}'::text[]) into v_eligible
   from public.fish_species fs
-  where fs.rarity = v_rarity and fs.sub_rarity = v_sub;
+  where fs.rarity = v_rarity
+    and fs.sub_rarity = 'conditional'
+    and pomopond_internal.hatch_condition_met(
+      fs.condition_id, v_local, v_session_minutes, v_dance, v_silent, v_friend, v_synced, v_duo
+    );
+  v_eligible_count := coalesce(array_length(v_eligible, 1), 0);
+
+  v_roll := random() * (100 + 30 * v_eligible_count);
+  if v_roll >= 100 then
+    v_species_id := v_eligible[1 + least(v_eligible_count - 1, floor((v_roll - 100) / 30)::integer)];
+  else
+    if v_roll < 70 then
+      v_sub := 'standard';
+    elsif v_roll < 95 then
+      v_sub := 'variant';
+    else
+      v_sub := 'rare-in-tier';
+    end if;
+    select fs.id into v_species_id
+    from public.fish_species fs
+    where fs.rarity = v_rarity and fs.sub_rarity = v_sub;
+  end if;
   if v_species_id is null then
     raise exception 'Fish catalog is incomplete' using errcode = 'P0001';
+  end if;
+
+  -- 3. Shiny (cosmetic only: same Gold/hr) ---------------------------------------
+  v_shiny := random() < (1.0 / 512);
+  if not v_shiny
+     and (v_ctx -> 'forceShiny') = 'true'::jsonb
+     and exists (select 1 from pomopond_internal.dev_testers dt where dt.user_id = v_save.user_id) then
+    v_shiny := true;
   end if;
 
   v_active := pomopond_internal.active_count(v_save.owned_fish);
@@ -770,7 +1298,8 @@ begin
     'id', gen_random_uuid()::text,
     'speciesId', v_species_id,
     'stars', 1,
-    'inTank', v_placed
+    'inTank', v_placed,
+    'isShiny', v_shiny
   );
 
   v_dex := coalesce(v_save.fishdex -> v_species_id, '{}'::jsonb);
@@ -783,7 +1312,8 @@ begin
     jsonb_build_object(
       'discovered', true,
       'maxStars', greatest(coalesce((v_dex ->> 'maxStars')::integer, 1), 1),
-      'totalHatched', coalesce((v_dex ->> 'totalHatched')::integer, 0) + 1
+      'totalHatched', coalesce((v_dex ->> 'totalHatched')::integer, 0) + 1,
+      'hasShiny', coalesce((v_dex ->> 'hasShiny')::boolean, false) or v_shiny
     )
   );
   v_save.incubator := null;
@@ -793,7 +1323,8 @@ begin
     'save', to_jsonb(v_save),
     'fish', v_fish,
     'is_new_discovery', v_is_new,
-    'placed_in_tank', v_placed
+    'placed_in_tank', v_placed,
+    'is_shiny', v_shiny
   );
 end;
 $$;
@@ -856,6 +1387,7 @@ declare
   v_next_stars integer;
   v_fish jsonb;
   v_dex jsonb;
+  v_shiny boolean;
 begin
   if p_stars is null or p_stars not in (1, 2) then
     raise exception 'Only 1-star and 2-star fish can be merged' using errcode = 'P0001';
@@ -863,14 +1395,17 @@ begin
 
   v_save := pomopond_internal.lock_save();
 
-  -- Consume fish outside the tank first, then oldest first
-  select array_agg(s.id) into v_consume
+  -- Shiny fish are merged first (the result inherits Shiny), then fish outside the
+  -- tank, then oldest first.
+  select array_agg(s.id), coalesce(bool_or(s.shiny), false) into v_consume, v_shiny
   from (
-    select f ->> 'id' as id
+    select f ->> 'id' as id, coalesce((f ->> 'isShiny')::boolean, false) as shiny
     from jsonb_array_elements(coalesce(v_save.owned_fish, '[]'::jsonb)) with ordinality as t(f, ord)
     where f ->> 'speciesId' = p_species_id
       and coalesce((f ->> 'stars')::integer, 1) = p_stars
-    order by coalesce((f ->> 'inTank')::boolean, false) asc, ord asc
+    order by coalesce((f ->> 'isShiny')::boolean, false) desc,
+             coalesce((f ->> 'inTank')::boolean, false) asc,
+             ord asc
     limit 3
   ) s;
 
@@ -889,7 +1424,8 @@ begin
     'id', gen_random_uuid()::text,
     'speciesId', p_species_id,
     'stars', v_next_stars,
-    'inTank', pomopond_internal.active_count(v_remaining) < v_save.tank_capacity
+    'inTank', pomopond_internal.active_count(v_remaining) < v_save.tank_capacity,
+    'isShiny', v_shiny
   );
 
   v_dex := coalesce(v_save.fishdex -> p_species_id, '{}'::jsonb);
@@ -900,7 +1436,8 @@ begin
     jsonb_build_object(
       'discovered', true,
       'maxStars', greatest(coalesce((v_dex ->> 'maxStars')::integer, 1), v_next_stars),
-      'totalHatched', greatest(coalesce((v_dex ->> 'totalHatched')::integer, 0), 1)
+      'totalHatched', greatest(coalesce((v_dex ->> 'totalHatched')::integer, 0), 1),
+      'hasShiny', coalesce((v_dex ->> 'hasShiny')::boolean, false) or v_shiny
     )
   );
   v_save := pomopond_internal.write_save(v_save);
@@ -951,28 +1488,83 @@ end;
 $$;
 
 -- ----------------------------------------------------------------------------
+-- 10b. FISH AVATARS: "fish:<species>" / "fish:<species>:shiny" must be unlocked
+-- ----------------------------------------------------------------------------
+create or replace function public.validate_profile_avatar()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_species text;
+  v_shiny boolean;
+  v_dex jsonb;
+begin
+  if new.avatar_url is null or new.avatar_url not like 'fish:%' then
+    return new;
+  end if;
+  if tg_op = 'UPDATE' and new.avatar_url is not distinct from old.avatar_url then
+    return new;
+  end if;
+
+  if new.avatar_url !~ '^fish:[a-z0-9-]{1,40}(:shiny)?$' then
+    raise exception 'Invalid fish avatar' using errcode = 'P0001';
+  end if;
+  v_species := split_part(new.avatar_url, ':', 2);
+  v_shiny := split_part(new.avatar_url, ':', 3) = 'shiny';
+
+  if not exists (select 1 from public.fish_species fs where fs.id = v_species) then
+    raise exception 'Invalid fish avatar' using errcode = 'P0001';
+  end if;
+
+  select gs.fishdex -> v_species into v_dex from public.game_saves gs where gs.user_id = new.id;
+  if not coalesce((v_dex ->> 'discovered')::boolean, false) then
+    raise exception 'Fish avatar is locked' using errcode = 'P0001';
+  end if;
+  if v_shiny and not coalesce((v_dex ->> 'hasShiny')::boolean, false) then
+    raise exception 'Fish avatar is locked' using errcode = 'P0001';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists validate_profile_avatar on public.profiles;
+create trigger validate_profile_avatar
+  before insert or update of avatar_url on public.profiles
+  for each row execute function public.validate_profile_avatar();
+
+-- ----------------------------------------------------------------------------
 -- 11. FUNCTION PRIVILEGES
 -- ----------------------------------------------------------------------------
+revoke all on function public.validate_profile_avatar() from public, anon, authenticated;
 revoke all on function public.handle_new_user() from public, anon, authenticated;
 
 revoke all on function public.get_server_time() from public;
 revoke all on function public.ensure_user_rows() from public, anon;
 revoke all on function public.collect_offline_gold(numeric) from public, anon;
 revoke all on function public.buy_egg(text) from public, anon;
-revoke all on function public.start_focus_session(integer) from public, anon;
+revoke all on function public.start_focus_session(integer, jsonb) from public, anon;
 revoke all on function public.complete_focus_session() from public, anon;
-revoke all on function public.hatch_egg() from public, anon;
+revoke all on function public.hatch_egg(jsonb) from public, anon;
 revoke all on function public.toggle_fish_in_tank(text) from public, anon;
 revoke all on function public.merge_fish(text, integer) from public, anon;
 revoke all on function public.release_fish(text) from public, anon;
+revoke all on function public.room_heartbeat(uuid, text) from public, anon;
+revoke all on function public.room_leave() from public, anon;
+revoke all on function public.can_join_tank_room(text) from public, anon;
 
 grant execute on function public.get_server_time() to anon, authenticated;
 grant execute on function public.ensure_user_rows() to authenticated;
 grant execute on function public.collect_offline_gold(numeric) to authenticated;
 grant execute on function public.buy_egg(text) to authenticated;
-grant execute on function public.start_focus_session(integer) to authenticated;
+grant execute on function public.start_focus_session(integer, jsonb) to authenticated;
 grant execute on function public.complete_focus_session() to authenticated;
-grant execute on function public.hatch_egg() to authenticated;
+grant execute on function public.hatch_egg(jsonb) to authenticated;
 grant execute on function public.toggle_fish_in_tank(text) to authenticated;
 grant execute on function public.merge_fish(text, integer) to authenticated;
 grant execute on function public.release_fish(text) to authenticated;
+grant execute on function public.room_heartbeat(uuid, text) to authenticated;
+grant execute on function public.room_leave() to authenticated;
+-- Needed by the realtime.messages policies, which run as the connecting user
+grant execute on function public.can_join_tank_room(text) to authenticated;

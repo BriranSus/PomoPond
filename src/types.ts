@@ -1,6 +1,28 @@
 export type Rarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
 
-export type SubRarity = 'standard' | 'variant' | 'rare-in-tier';
+/** 'conditional' species only join their tier's hatch pool while their condition is met. */
+export type SubRarity = 'standard' | 'variant' | 'rare-in-tier' | 'conditional';
+
+/** Fish dance tier derived from the playing YouTube track (0.3.0-A Auto-BPM). */
+export type DanceMode = 'normal' | 'bounce' | 'spin';
+
+/** Ids of the hatch conditions evaluated by the server gacha (see src/utils/gacha.ts). */
+export type HatchConditionId =
+  | 'dawn'
+  | 'weekend'
+  | 'bounce-tempo'
+  | 'midnight'
+  | 'friend-in-tank'
+  | 'calendar-turn'
+  | 'midday'
+  | 'spin-tempo'
+  | 'silence'
+  | 'long-dive'
+  | 'friend-sync'
+  | 'mirror-date'
+  | 'twilight'
+  | 'hyperdrive'
+  | 'duo-vigil';
 
 export type StarRank = 1 | 2 | 3;
 
@@ -13,6 +35,12 @@ export interface FishSpecies {
   description: string;
   /** Evocative 2-3 sentence Fishdex lore / short story */
   story: string;
+  /** Conditional species only: the hatch condition that unlocks it */
+  condition?: HatchConditionId;
+  /** Conditional species only: cryptic Fishdex hint shown while still locked */
+  hint?: string;
+  /** Hue rotation (degrees) used to derive this species' Shiny palette */
+  shinyHue: number;
   /** Visual styling hints for both Canvas aquarium and SVG Fishdex/cards */
   colors: {
     primary: string;
@@ -42,7 +70,22 @@ export interface FishSpecies {
     | 'oarfish'
     | 'coelacanth'
     | 'leviathan'
-    | 'koi';
+    | 'koi'
+    | 'minnow'
+    | 'betta'
+    | 'rasbora'
+    | 'lanternfish'
+    | 'loach'
+    | 'shrimp'
+    | 'angelfish'
+    | 'triggerfish'
+    | 'monkfish'
+    | 'nautilus'
+    | 'dragon'
+    | 'eagleray'
+    | 'twinjelly'
+    | 'eclipsekoi'
+    | 'hyperleviathan';
 }
 
 export interface EggTierConfig {
@@ -59,18 +102,26 @@ export interface OwnedFish {
   speciesId: string;
   stars: StarRank;
   inTank: boolean;
+  /** 1/512 cosmetic palette swap — same Gold/hr as a normal fish */
+  isShiny?: boolean;
 }
 
 export interface FishdexEntry {
   discovered: boolean;
   maxStars: StarRank;
   totalHatched: number;
+  /** True once a Shiny of this species has been owned */
+  hasShiny?: boolean;
 }
 
 export interface IncubatorState {
   eggTier: Rarity;
   minutesRemaining: number;
   totalMinutes: number;
+  /** Length of the focus session that finished incubation (set by the server) */
+  finishedBySessionMinutes?: number;
+  /** True when that session was a Duo Timer session verified with a friend (set by the server) */
+  finishedByDuo?: boolean;
 }
 
 export interface GameState {
@@ -123,6 +174,8 @@ export interface TrackInfo {
   artist?: string;
   /** Artwork URL when known (YouTube thumbnail) */
   artwork?: string;
+  /** YouTube video id of the current track (YouTube only) */
+  videoId?: string;
 }
 
 /** Legacy v1.2 bookmark of a pasted YouTube link (video or native YouTube playlist) */
@@ -197,6 +250,8 @@ export interface SessionCompletionEvent {
   cycleCount: number;
   /** Set when the server could not verify / credit a focus session */
   rewardError?: string;
+  /** The session was a Duo Timer session verified with a friend */
+  duoVerified?: boolean;
 }
 
 export const RARITY_ORDER: Rarity[] = [
@@ -276,6 +331,7 @@ export const SUB_RARITY_LABELS: Record<SubRarity, string> = {
   standard: 'Standard',
   variant: 'Variant',
   'rare-in-tier': 'Rare-in-Tier',
+  conditional: 'Conditional',
 };
 
 export const STAR_MULTIPLIERS: Record<StarRank, number> = {

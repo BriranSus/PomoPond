@@ -113,8 +113,8 @@ interface YTPlayerInstance {
   stopVideo(): void;
   nextVideo(): void;
   previousVideo(): void;
-  loadVideoById(videoId: string): void;
-  cueVideoById(videoId: string): void;
+  loadVideoById(videoId: string, startSeconds?: number): void;
+  cueVideoById(videoId: string, startSeconds?: number): void;
   loadPlaylist(opts: {
     listType: 'playlist';
     list: string;
@@ -259,6 +259,15 @@ function makeAdHocKey(videoId: string): string {
 
 /** Lets the engine cancel a slow load (e.g. the user pressed Pause while a playlist resolved). */
 export type ShouldAbort = () => boolean;
+
+/** Enough of a YouTube queue to put it back later (e.g. after listening along in a room). */
+export interface YouTubeSessionSnapshot {
+  tracks: QueueTrack[];
+  index: number;
+  sourceId: string | null;
+  label: string;
+  timeSec: number;
+}
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
@@ -497,19 +506,61 @@ export class YouTubeProvider implements AudioProviderAdapter {
     }
   }
 
-  private async loadTrack(track: QueueTrack, shouldAbort?: ShouldAbort): Promise<void> {
+  private async loadTrack(
+    track: QueueTrack,
+    shouldAbort?: ShouldAbort,
+    startSec = 0
+  ): Promise<void> {
     const token = this.loadToken;
     const player = await this.ensurePlayer();
     if (token !== this.loadToken) return; // superseded by a newer load
     this.applyVolumeToPlayer(player);
+    const start = Number.isFinite(startSec) && startSec > 1 ? Math.floor(startSec) : undefined;
     if (shouldAbort?.()) {
       // Cancelled while loading (Pause / source switch): cue it silently instead of playing.
-      player.cueVideoById(track.videoId);
+      player.cueVideoById(track.videoId, start);
     } else {
-      player.loadVideoById(track.videoId);
+      player.loadVideoById(track.videoId, start);
       this.loadPending = true;
     }
     this.emitState();
+  }
+
+  /** Seeks the current video (used to keep listeners in sync with a room host). */
+  public seekTo(seconds: number): void {
+    if (!this.player || !Number.isFinite(seconds)) return;
+    try {
+      this.player.seekTo(Math.max(0, seconds), true);
+    } catch {
+      // Ignore while the player boots
+    }
+    this.emitState();
+  }
+
+  /**
+   * Re-labels what is playing as a new queue without reloading the video (the first track
+   * must be the video that is playing), e.g. when a room switches to the Joint Playlist.
+   */
+  public adoptQueue(tracks: QueueTrack[], index: number, sourceId: string, label: string): void {
+    this.loadToken += 1;
+    this.fallbackTitle = label;
+    this.queue.load(tracks, index, false, sourceId);
+    this.emitState();
+  }
+
+  public exportSession(): YouTubeSessionSnapshot | null {
+    const tracks = this.queue.getTracks();
+    const current = this.queue.current();
+    if (!current) return null;
+    const index = this.queue.currentIndex();
+    return {
+      // An orphaned current track (removed from its playlist) is restored on its own
+      tracks: index >= 0 ? tracks : [current],
+      index: Math.max(0, index),
+      sourceId: index >= 0 ? this.queue.getSourceId() : null,
+      label: this.fallbackTitle,
+      timeSec: this.getTrackInfo().currentTimeSec,
+    };
   }
 
   private async restartCurrent(): Promise<void> {
@@ -530,7 +581,8 @@ export class YouTubeProvider implements AudioProviderAdapter {
     sourceId: string | null,
     shuffled: boolean,
     label?: string,
-    shouldAbort?: ShouldAbort
+    shouldAbort?: ShouldAbort,
+    startSec = 0
   ): Promise<void> {
     this.loadToken += 1;
     this.lastError = null;
@@ -540,7 +592,7 @@ export class YouTubeProvider implements AudioProviderAdapter {
     if (!first) {
       throw new Error('This playlist is empty. Add some tracks first.');
     }
-    await this.loadTrack(first, shouldAbort);
+    await this.loadTrack(first, shouldAbort, startSec);
   }
 
   /** Keeps the live queue in sync after the active custom playlist is edited. */
@@ -811,6 +863,7 @@ export class YouTubeProvider implements AudioProviderAdapter {
       currentTimeSec,
       artist,
       artwork: current ? youTubeThumbnail(current.videoId) : undefined,
+      videoId: current?.videoId,
     };
   }
 

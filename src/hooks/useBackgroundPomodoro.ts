@@ -353,6 +353,60 @@ export function useBackgroundPomodoro({
     setDisplayRemainingMs(durationMs);
   }, []);
 
+  /**
+   * Drives the focus timer from outside (the room's Duo Timer). A running session keeps
+   * using the same worker / completion path, so finishing it credits the reward as usual.
+   */
+  const syncExternalFocus = useCallback(
+    (ext: {
+      status: 'idle' | 'running' | 'paused';
+      presetMinutes: 15 | 25 | 50;
+      endTime: number | null;
+      remainingMs: number;
+    }) => {
+      const current = timerRef.current;
+      const durationMs = getDurationMs(ext.presetMinutes);
+      workerRef.current?.postMessage({ type: 'STOP' });
+      completingLockRef.current = false;
+
+      let next: TimerPersistedState;
+      if (ext.status === 'running' && ext.endTime !== null) {
+        const remaining = Math.max(1000, ext.endTime - Date.now());
+        next = {
+          ...current,
+          mode: 'focus',
+          presetMinutes: ext.presetMinutes,
+          status: 'running',
+          endTime: ext.endTime,
+          remainingMs: remaining,
+          sessionTotalMs: durationMs,
+          sessionCreditMinutes: ext.presetMinutes,
+        };
+        workerRef.current?.postMessage({ type: 'START', targetEndTime: ext.endTime });
+        setDisplayRemainingMs(remaining);
+      } else {
+        const remaining =
+          ext.status === 'paused'
+            ? Math.max(0, Math.min(durationMs, ext.remainingMs))
+            : durationMs;
+        next = {
+          ...current,
+          mode: 'focus',
+          presetMinutes: ext.presetMinutes,
+          status: ext.status === 'paused' ? 'paused' : 'idle',
+          endTime: null,
+          remainingMs: remaining,
+          sessionTotalMs: durationMs,
+          sessionCreditMinutes: ext.presetMinutes,
+        };
+        setDisplayRemainingMs(remaining);
+      }
+      timerRef.current = next;
+      setTimer(next);
+    },
+    []
+  );
+
   const progressRatio =
     timer.sessionTotalMs > 0
       ? Math.max(0, Math.min(1, 1 - displayRemainingMs / timer.sessionTotalMs))
@@ -368,5 +422,6 @@ export function useBackgroundPomodoro({
     start,
     pause,
     reset,
+    syncExternalFocus,
   };
 }

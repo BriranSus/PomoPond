@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { BookOpen, Coins, Hash, Lock, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { BookOpen, Coins, Compass, Hash, Lock, X } from 'lucide-react';
 import { FISH_SPECIES, getSpeciesByRarity } from '../data/species';
 import {
   FishdexEntry,
@@ -9,6 +9,7 @@ import {
   SUB_RARITY_LABELS,
 } from '../types';
 import { FishIllustration } from './FishIllustration';
+import { ShinyBadge } from './ShinyBadge';
 
 interface FishdexViewProps {
   fishdex: Record<string, FishdexEntry>;
@@ -16,6 +17,36 @@ interface FishdexViewProps {
 
 export const FishdexView: React.FC<FishdexViewProps> = ({ fishdex }) => {
   const [selectedSpecies, setSelectedSpecies] = useState<FishSpecies | null>(null);
+  const [hintSpecies, setHintSpecies] = useState<FishSpecies | null>(null);
+  const [showShinyVariant, setShowShinyVariant] = useState(false);
+
+  const hintCloseRef = useRef<HTMLButtonElement | null>(null);
+  const detailCloseRef = useRef<HTMLButtonElement | null>(null);
+  const anyModalOpen = Boolean(hintSpecies || selectedSpecies);
+
+  // Keyboard support for both modals: focus the Close button, Escape closes, and focus
+  // returns to the card that opened the modal.
+  useEffect(() => {
+    if (!anyModalOpen) return;
+    const opener = document.activeElement as HTMLElement | null;
+    (hintCloseRef.current ?? detailCloseRef.current)?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setHintSpecies(null);
+        setSelectedSpecies(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      opener?.focus?.();
+    };
+  }, [anyModalOpen]);
+
+  const openDetail = (species: FishSpecies) => {
+    setShowShinyVariant(false);
+    setSelectedSpecies(species);
+  };
 
   const discoveredCount = FISH_SPECIES.filter(
     (s) => fishdex[s.id]?.discovered
@@ -33,7 +64,8 @@ export const FishdexView: React.FC<FishdexViewProps> = ({ fishdex }) => {
               Fishdex
             </h1>
             <p className="text-xs text-slate-400 mt-0.5">
-              Catalog of all 15 aquatic species across 5 rarity tiers. Click any discovered species to read its story.
+              Catalog of all {FISH_SPECIES.length} aquatic species across 5 rarity tiers. Click a
+              discovered species to read its story, or a locked conditional species for a hint.
             </p>
           </div>
           <div className="px-3 py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.07] text-xs font-medium text-slate-200 tabular-nums">
@@ -68,12 +100,13 @@ export const FishdexView: React.FC<FishdexViewProps> = ({ fishdex }) => {
                         <button
                           key={species.id}
                           type="button"
-                          onClick={() => setSelectedSpecies(species)}
+                          onClick={() => openDetail(species)}
                           className={`group text-left rounded-2xl border p-4 transition-all cursor-pointer bg-[#0a1922]/85 hover:bg-[#0d202b]/95 ${meta.border}`}
                         >
                           <div className="flex items-center justify-between mb-2">
-                            <span className="text-[10px] uppercase tracking-wider text-slate-500">
+                            <span className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-slate-500">
                               {SUB_RARITY_LABELS[species.subRarity]}
+                              {entry.hasShiny && <ShinyBadge />}
                             </span>
                             <span
                               className="text-xs text-amber-300 tracking-tight"
@@ -118,11 +151,8 @@ export const FishdexView: React.FC<FishdexViewProps> = ({ fishdex }) => {
                       );
                     }
 
-                    return (
-                      <div
-                        key={species.id}
-                        className="rounded-2xl border p-4 bg-[#08131a]/70 border-white/[0.05]"
-                      >
+                    const lockedBody = (
+                      <>
                         <div className="flex items-center justify-between mb-2">
                           <span className="text-[10px] uppercase tracking-wider text-slate-500">
                             {SUB_RARITY_LABELS[species.subRarity]}
@@ -147,10 +177,41 @@ export const FishdexView: React.FC<FishdexViewProps> = ({ fishdex }) => {
                           <div className="text-sm font-medium text-slate-500 tracking-widest">
                             ???
                           </div>
-                          <div className="text-[11px] text-slate-600 mt-1 italic">
-                            Hatch this species to uncover its story...
-                          </div>
+                          {species.hint ? (
+                            <div className="flex items-center gap-1 text-[11px] text-slate-500 mt-1 italic group-hover:text-teal-200/80 transition-colors">
+                              <Compass className="w-3 h-3 shrink-0" />
+                              Rumors surround this species. Tap for a hint...
+                            </div>
+                          ) : (
+                            <div className="text-[11px] text-slate-600 mt-1 italic">
+                              Hatch this species to uncover its story...
+                            </div>
+                          )}
                         </div>
+                      </>
+                    );
+
+                    // Locked conditional species open a cryptic hint; others are not clickable
+                    if (species.hint) {
+                      return (
+                        <button
+                          key={species.id}
+                          type="button"
+                          onClick={() => setHintSpecies(species)}
+                          aria-label="Locked species: read its hint"
+                          className="group text-left rounded-2xl border p-4 bg-[#08131a]/70 border-white/[0.07] hover:border-teal-400/25 hover:bg-[#0a1820]/80 transition-colors cursor-pointer"
+                        >
+                          {lockedBody}
+                        </button>
+                      );
+                    }
+
+                    return (
+                      <div
+                        key={species.id}
+                        className="rounded-2xl border p-4 bg-[#08131a]/70 border-white/[0.05]"
+                      >
+                        {lockedBody}
                       </div>
                     );
                   })}
@@ -168,10 +229,14 @@ export const FishdexView: React.FC<FishdexViewProps> = ({ fishdex }) => {
           onClick={() => setSelectedSpecies(null)}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={selectedSpecies.name}
             className={`relative w-full max-w-md rounded-2xl bg-[#0a1a23]/95 border shadow-2xl p-6 text-slate-100 ${selectedMeta.border}`}
             onClick={(e) => e.stopPropagation()}
           >
             <button
+              ref={detailCloseRef}
               type="button"
               onClick={() => setSelectedSpecies(null)}
               aria-label="Close"
@@ -189,21 +254,53 @@ export const FishdexView: React.FC<FishdexViewProps> = ({ fishdex }) => {
               <span className="px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.07] text-[11px] text-slate-300">
                 {SUB_RARITY_LABELS[selectedSpecies.subRarity]}
               </span>
+              {showShinyVariant && <ShinyBadge size="sm" />}
             </div>
 
-            <div className="h-32 rounded-xl bg-black/30 border border-white/[0.05] flex items-center justify-center mb-4">
+            <div className="relative h-32 rounded-xl bg-black/30 border border-white/[0.05] flex items-center justify-center mb-4">
               <FishIllustration
                 species={selectedSpecies}
                 stars={selectedEntry.maxStars}
                 width={176}
                 height={108}
                 animate
+                shiny={showShinyVariant}
               />
+              {selectedEntry.hasShiny && (
+                <div
+                  role="group"
+                  aria-label="Appearance"
+                  className="absolute bottom-2 right-2 flex items-center rounded-lg bg-black/45 border border-white/[0.08] p-0.5 text-[10px] font-medium"
+                >
+                  {(
+                    [
+                      { id: false, label: 'Normal' },
+                      { id: true, label: 'Shiny' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      onClick={() => setShowShinyVariant(opt.id)}
+                      aria-pressed={showShinyVariant === opt.id}
+                      className={`px-2 py-0.5 rounded-md transition-colors cursor-pointer ${
+                        showShinyVariant === opt.id
+                          ? opt.id
+                            ? 'bg-fuchsia-400/20 text-fuchsia-100'
+                            : 'bg-teal-400/20 text-teal-100'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="flex items-center justify-between gap-2 mb-1.5">
               <h2 className="text-lg font-semibold text-slate-50">
-                {selectedSpecies.name}
+                {showShinyVariant ? `Shiny ${selectedSpecies.name}` : selectedSpecies.name}
               </h2>
               <span
                 className="text-sm text-amber-300 tracking-tight"
@@ -251,7 +348,46 @@ export const FishdexView: React.FC<FishdexViewProps> = ({ fishdex }) => {
               <p className="text-xs text-slate-300 leading-relaxed">
                 {selectedSpecies.story}
               </p>
+              {selectedSpecies.hint && (
+                <p className="mt-2.5 pt-2.5 border-t border-white/[0.06] text-[11px] text-slate-400 italic leading-relaxed">
+                  Field rumor: {selectedSpecies.hint}
+                </p>
+              )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Locked Conditional Species — cryptic hint only */}
+      {hintSpecies && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+          onClick={() => setHintSpecies(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Species hint"
+            className="relative w-full max-w-xs rounded-2xl bg-[#0a1a23]/95 border border-white/[0.1] shadow-2xl p-5 text-center text-slate-100"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              ref={hintCloseRef}
+              type="button"
+              onClick={() => setHintSpecies(null)}
+              aria-label="Close"
+              className="absolute top-3.5 right-3.5 p-1 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-white/[0.06] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <div className="h-20 rounded-xl bg-black/30 border border-white/[0.05] flex items-center justify-center mb-3">
+              <FishIllustration species={hintSpecies} silhouette width={130} height={74} />
+            </div>
+            <div className="flex items-center justify-center gap-1.5 text-[10px] uppercase tracking-wider text-slate-400 mb-2">
+              <Compass className="w-3 h-3 text-teal-300/80" />
+              Field Rumor
+            </div>
+            <p className="text-sm text-slate-200 italic leading-relaxed">“{hintSpecies.hint}”</p>
           </div>
         </div>
       )}

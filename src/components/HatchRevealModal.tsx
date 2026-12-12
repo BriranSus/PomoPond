@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Egg, X } from 'lucide-react';
 import { HatchResult, RARITY_META, SUB_RARITY_LABELS } from '../types';
 import { FishIllustration } from './FishIllustration';
+import { ShinyBadge } from './ShinyBadge';
 
 interface HatchRevealModalProps {
   result: HatchResult | null;
@@ -27,6 +28,7 @@ export const HatchRevealModal: React.FC<HatchRevealModalProps> = ({
   if (!result) return null;
 
   const { species, isNewDiscovery, placedInTank } = result;
+  const isShiny = result.fish.isShiny === true;
   const meta = RARITY_META[species.rarity];
 
   return (
@@ -71,6 +73,7 @@ export const HatchRevealModal: React.FC<HatchRevealModalProps> = ({
               >
                 {meta.label} · {SUB_RARITY_LABELS[species.subRarity]}
               </span>
+              {isShiny && <ShinyBadge size="sm" />}
               {isNewDiscovery && (
                 <span className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-400/15 border border-teal-400/30 text-[11px] font-medium text-teal-200">
                   New
@@ -85,12 +88,18 @@ export const HatchRevealModal: React.FC<HatchRevealModalProps> = ({
                 width={150}
                 height={92}
                 animate
+                shiny={isShiny}
               />
             </div>
 
             <h2 className="text-lg font-semibold text-slate-100">
-              {species.name}
+              {isShiny ? `Shiny ${species.name}` : species.name}
             </h2>
+            {isShiny && (
+              <p className="text-[11px] text-fuchsia-200/80 mt-0.5">
+                A 1-in-512 color variant. Same Gold/hr, rarer look.
+              </p>
+            )}
             <p className="text-xs text-slate-400 mt-1 leading-relaxed">
               {species.description}
             </p>

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Link2, Loader2, Play, Search } from 'lucide-react';
+import { ListPlus, Loader2, Play, Search } from 'lucide-react';
+import { parseYouTubeUrl } from '../../audio/providers/YouTubeProvider';
 import {
   friendlyYouTubeError,
   isYouTubeSearchConfigured,
@@ -17,7 +18,10 @@ interface YouTubeSearchPanelProps {
   onPlay: (result: YouTubeVideoResult) => void;
   onAddToPlaylist: (playlistId: string, result: YouTubeVideoResult) => string | null;
   onCreatePlaylistAndAdd: (name: string, result: YouTubeVideoResult) => string | null;
-  onUseLinkInstead: () => void;
+  /** Plays a pasted YouTube / YouTube Music link (works without an API key). */
+  onPlayLink: (url: string) => Promise<string | null>;
+  /** Present while a live room plays the Joint Playlist */
+  onAddToRoom?: (result: YouTubeVideoResult) => void;
 }
 
 /**
@@ -29,7 +33,8 @@ export const YouTubeSearchPanel: React.FC<YouTubeSearchPanelProps> = ({
   onPlay,
   onAddToPlaylist,
   onCreatePlaylistAndAdd,
-  onUseLinkInstead,
+  onPlayLink,
+  onAddToRoom,
 }) => {
   const configured = isYouTubeSearchConfigured();
   const [query, setQuery] = useState('');
@@ -49,7 +54,27 @@ export const YouTubeSearchPanel: React.FC<YouTubeSearchPanelProps> = ({
     e.preventDefault();
     const q = query.trim();
     if (!q || loading) return;
-    if (!configured) return;
+
+    // A pasted link plays right away (no search quota, no API key needed)
+    if (parseYouTubeUrl(q)) {
+      setLoading(true);
+      try {
+        const err = await onPlayLink(q);
+        if (err) {
+          setError({ message: err, fallback: false });
+        } else {
+          setError(null);
+          setQuery('');
+        }
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+    if (!configured) {
+      setError({ message: youTubeErrorMessage('missing_key'), fallback: true });
+      return;
+    }
 
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -85,19 +110,24 @@ export const YouTubeSearchPanel: React.FC<YouTubeSearchPanelProps> = ({
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={configured ? 'Search YouTube, press Enter' : 'Search unavailable'}
-            disabled={!configured}
-            maxLength={200}
+            placeholder={configured ? 'Search YouTube or paste a link' : 'Paste a YouTube link'}
+            maxLength={500}
             aria-label="Search YouTube"
             className="w-full pl-8 pr-3 py-2 rounded-xl bg-black/35 border border-white/[0.08] focus:border-teal-400/50 focus:outline-none text-xs text-slate-100 placeholder:text-slate-500 disabled:opacity-50"
           />
         </div>
         <button
           type="submit"
-          disabled={!configured || loading || !query.trim()}
+          disabled={loading || !query.trim()}
           className="px-3 py-2 rounded-xl bg-teal-500/20 hover:bg-teal-500/30 border border-teal-400/35 text-xs font-medium text-teal-100 transition-colors cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
         >
-          {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Search'}
+          {loading ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : parseYouTubeUrl(query.trim()) ? (
+            'Play'
+          ) : (
+            'Search'
+          )}
         </button>
       </form>
 
@@ -105,14 +135,9 @@ export const YouTubeSearchPanel: React.FC<YouTubeSearchPanelProps> = ({
         <div className="rounded-xl bg-amber-400/10 border border-amber-400/30 px-3 py-2 text-[11px] text-amber-100 space-y-1.5">
           <div>{error.message}</div>
           {error.fallback && (
-            <button
-              type="button"
-              onClick={onUseLinkInstead}
-              className="inline-flex items-center gap-1 font-medium text-teal-300 hover:text-teal-200 cursor-pointer"
-            >
-              <Link2 className="w-3 h-3" />
-              Paste a YouTube link instead
-            </button>
+            <div className="text-amber-100/80">
+              You can still paste a YouTube or YouTube Music link in the box above.
+            </div>
           )}
         </div>
       )}
@@ -152,6 +177,17 @@ export const YouTubeSearchPanel: React.FC<YouTubeSearchPanelProps> = ({
                 >
                   <Play className="w-3 h-3" />
                 </button>
+                {onAddToRoom && (
+                  <button
+                    type="button"
+                    onClick={() => onAddToRoom(r)}
+                    title="Add to the Joint Room Queue"
+                    aria-label={`Add ${r.title} to the Joint Room Queue`}
+                    className="p-1.5 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 border border-blue-400/35 text-blue-100 cursor-pointer shrink-0"
+                  >
+                    <ListPlus className="w-3 h-3" />
+                  </button>
+                )}
                 <AddToPlaylistMenu
                   playlists={playlists}
                   onAdd={(playlistId) => onAddToPlaylist(playlistId, r)}
@@ -166,7 +202,7 @@ export const YouTubeSearchPanel: React.FC<YouTubeSearchPanelProps> = ({
       {results === null && !error && (
         <p className="text-[10px] text-slate-500 leading-relaxed">
           Search runs only when you press Enter or click Search, and repeated searches are
-          remembered for this session.
+          remembered for this session. Pasting a video or playlist link plays it directly.
         </p>
       )}
     </div>

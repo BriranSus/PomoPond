@@ -1,3 +1,5 @@
+import { DanceMode } from '../types';
+import { resolveDanceMode } from '../utils/bpmEstimator';
 import { MediaSessionController } from './mediaSession';
 import { QueueTrack } from './playbackQueue';
 import { DefaultProvider } from './providers/DefaultProvider';
@@ -5,6 +7,7 @@ import {
   CURATED_YOUTUBE_PRESETS,
   parseYouTubeUrl,
   YouTubeProvider,
+  YouTubeSessionSnapshot,
 } from './providers/YouTubeProvider';
 import {
   AudioProviderAdapter,
@@ -84,11 +87,22 @@ export interface MusicEngineSnapshot {
   queue: QueueInfo;
   youtubeError: string | null;
   hasStarted: boolean;
+  /** Auto-BPM fish dance tier ('normal' when paused / muted; the OST only dances on Lorelei) */
+  danceMode: DanceMode;
+  /** True when nothing is audible: paused, not started, muted or volume 0 */
+  isSilent: boolean;
 }
 
 export interface PlayResult {
   ok: boolean;
   error?: string;
+}
+
+/** What the user was listening to before a room took over their player (listen along). */
+export interface ListeningSnapshot {
+  provider: MusicProvider;
+  wasPlaying: boolean;
+  youtube: YouTubeSessionSnapshot | null;
 }
 
 const SOURCE_SWITCH_FADE_MS = 1200;
@@ -309,10 +323,12 @@ class MusicEngine {
 
   public getSnapshot(): MusicEngineSnapshot {
     const active = this.getActiveProvider();
+    const track = active.getTrackInfo();
+    const isPlaying = active.isPlaying();
     return {
       activeProvider: this.activeProviderId,
-      track: active.getTrackInfo(),
-      isPlaying: active.isPlaying(),
+      track,
+      isPlaying,
       isTransitioning: this.isTransitioning,
       masterVolume: this.masterVolume,
       muted: this.muted,
@@ -324,6 +340,14 @@ class MusicEngine {
       queue: active.getQueueInfo(),
       youtubeError: this.youtubeProvider.getLastError(),
       hasStarted: this.hasStarted,
+      danceMode: resolveDanceMode({
+        provider: this.activeProviderId,
+        isPlaying,
+        muted: this.muted,
+        masterVolume: this.masterVolume,
+        title: track.title,
+      }),
+      isSilent: !isPlaying || this.muted || this.masterVolume <= 0,
     };
   }
 
@@ -681,6 +705,86 @@ class MusicEngine {
     } else {
       this.youtubeProvider.syncQueue(sourceId, tracks);
     }
+  }
+
+  // --- Social tank rooms (0.3.0-B) -----------------------------------------------------
+
+  /**
+   * Plays (or, when the host is paused, cues) the room's current video at the host's position,
+   * as a one-track queue tagged with `sourceId` so the room can tell it apart from the
+   * listener's own music.
+   */
+  public async followRoomTrack(
+    videoId: string,
+    title: string,
+    startSec: number,
+    autoplay: boolean,
+    sourceId: string,
+    /** True once the room no longer wants this track playing (left / stopped listening). */
+    cancelled: () => boolean = () => false
+  ): Promise<PlayResult> {
+    const track: QueueTrack = { key: `${sourceId}-${videoId}`, videoId, title };
+    return this.startYouTube((shouldAbort) =>
+      this.youtubeProvider.playQueue(
+        [track],
+        0,
+        sourceId,
+        false,
+        title || 'Room music',
+        // Cancelled: the video is only cued, so the room's restore can replace it silently
+        () => !autoplay || shouldAbort() || cancelled(),
+        startSec
+      )
+    );
+  }
+
+  /** Seeks the YouTube player (room drift correction). */
+  public seekYouTube(seconds: number): void {
+    if (this.activeProviderId !== 'youtube') return;
+    this.youtubeProvider.seekTo(seconds);
+    this.emit();
+  }
+
+  /** Turns what is playing into a named queue without restarting the video. */
+  public adoptYouTubeQueue(tracks: QueueTrack[], index: number, sourceId: string, label: string): void {
+    this.youtubeProvider.adoptQueue(tracks, index, sourceId, label);
+    this.emit();
+  }
+
+  public captureListening(): ListeningSnapshot {
+    return {
+      provider: this.activeProviderId,
+      wasPlaying: this.getActiveProvider().isPlaying(),
+      youtube: this.youtubeProvider.exportSession(),
+    };
+  }
+
+  /** Puts the user's own music back after listening along in a room. */
+  public async restoreListening(snap: ListeningSnapshot): Promise<void> {
+    if (snap.provider === 'youtube' && snap.youtube && snap.youtube.tracks.length > 0) {
+      const yt = snap.youtube;
+      await this.startYouTube((shouldAbort) =>
+        this.youtubeProvider.playQueue(
+          yt.tracks,
+          yt.index,
+          yt.sourceId,
+          this.isShuffled,
+          yt.label,
+          () => !snap.wasPlaying || shouldAbort(),
+          yt.timeSec
+        )
+      );
+      return;
+    }
+    if (snap.provider === 'default' && snap.wasPlaying) {
+      await this.switchProvider('default');
+      return;
+    }
+    // Nothing was playing before: stop the room audio and go back to the previous source
+    if (this.getActiveProvider().isPlaying()) await this.pause();
+    this.youtubeProvider.pause();
+    this.activeProviderId = snap.provider;
+    this.emit();
   }
 
   public async next(): Promise<void> {

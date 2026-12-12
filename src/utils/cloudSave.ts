@@ -9,6 +9,7 @@ import {
   Rarity,
   UserProfile,
 } from '../types';
+import { ServerHatchContext } from './gacha';
 import { createStarterGameState, normalizeFishdex } from './storage';
 
 /**
@@ -26,8 +27,22 @@ interface GameSaveRow {
   tank_capacity: number;
   incubator: IncubatorState | null;
   owned_fish: OwnedFish[];
-  fishdex: Record<string, { discovered?: boolean; maxStars?: number; totalHatched?: number }>;
+  fishdex: Record<
+    string,
+    { discovered?: boolean; maxStars?: number; totalHatched?: number; hasShiny?: boolean }
+  >;
   updated_at?: string;
+}
+
+function normalizeOwnedFish(fish: OwnedFish): OwnedFish {
+  const stars = fish.stars === 2 || fish.stars === 3 ? fish.stars : 1;
+  return {
+    id: String(fish.id),
+    speciesId: String(fish.speciesId),
+    stars,
+    inTank: fish.inTank === true,
+    ...(fish.isShiny === true ? { isShiny: true } : {}),
+  };
 }
 
 export function rowToGameState(row: GameSaveRow): GameState {
@@ -43,9 +58,12 @@ export function rowToGameState(row: GameSaveRow): GameState {
         ? row.tank_capacity
         : 10,
     incubator: row.incubator ?? null,
-    ownedFish: Array.isArray(row.owned_fish) ? row.owned_fish : [],
+    ownedFish: Array.isArray(row.owned_fish) ? row.owned_fish.map(normalizeOwnedFish) : [],
     fishdex: normalizeFishdex(
-      row.fishdex as Record<string, { discovered?: boolean; maxStars?: 1 | 2 | 3; totalHatched?: number }>,
+      row.fishdex as Record<
+        string,
+        { discovered?: boolean; maxStars?: 1 | 2 | 3; totalHatched?: number; hasShiny?: boolean }
+      >,
       false
     ),
   };
@@ -64,6 +82,10 @@ const SERVER_MESSAGES: Array<[string, string]> = [
   ['three matching', 'You need three matching fish to merge.'],
   ['Fish not found', 'That fish is no longer in your collection.'],
   ['Not authenticated', 'Your session expired. Please sign in again.'],
+  ['Fish avatar is locked', 'Discover that fish (or its Shiny) before using it as your avatar.'],
+  ['Invalid fish avatar', 'That fish avatar is not available.'],
+  ['Not allowed in this tank room', 'You can only join tank rooms of accepted friends.'],
+  ['Invalid Duo session', 'That Duo Timer session is not valid. Start a new one.'],
 ];
 
 function friendlyError(raw: unknown): string {
@@ -133,7 +155,11 @@ export async function fetchOrCreateProfile(user: User): Promise<UserProfile> {
 
 export async function fetchOrCreateGameSave(userId: string): Promise<GameState> {
   const select = () =>
-    supabase.from('game_saves').select('*').eq('user_id', userId).maybeSingle();
+    supabase
+      .from('game_saves')
+      .select('user_id, gold, last_collected_at, tank_capacity, incubator, owned_fish, fishdex, updated_at')
+      .eq('user_id', userId)
+      .maybeSingle();
 
   let { data } = await select();
   if (!data) {
@@ -270,10 +296,14 @@ export interface HatchEnvelope extends SaveEnvelope {
   fish: OwnedFish;
   is_new_discovery: boolean;
   placed_in_tank: boolean;
+  is_shiny?: boolean;
 }
 
-export function hatchEggRpc() {
-  return callSaveRpc<HatchEnvelope>('hatch_egg');
+/** Hatches the ready egg. The server rolls rarity, species (incl. conditional fish) and Shiny. */
+export async function hatchEggRpc(context: ServerHatchContext) {
+  const res = await callSaveRpc<HatchEnvelope>('hatch_egg', { p_context: context });
+  if (!res.ok) return res;
+  return { ...res, data: { ...res.data, fish: normalizeOwnedFish(res.data.fish) } };
 }
 
 export function toggleFishInTankRpc(fishId: string) {
@@ -291,10 +321,21 @@ export function releaseFishRpc(fishId: string) {
   return callSaveRpc<SaveEnvelope & { refund: number }>('release_fish', { p_fish_id: fishId });
 }
 
-export function startFocusSessionRpc(minutes: 15 | 25 | 50) {
-  return callRpc<{ started_at: string; minutes: number }>('start_focus_session', {
+/** Shared Duo Timer session in a tank room (0.3.0-B). */
+export interface DuoSessionRef {
+  sessionId: string;
+  roomHostId: string;
+}
+
+export function startFocusSessionRpc(minutes: 15 | 25 | 50, duo?: DuoSessionRef) {
+  // duo: registered as a Duo; resumed: this Duo session was already running (page reload)
+  return callRpc<{ started_at: string; minutes: number; duo?: boolean; resumed?: boolean }>(
+    'start_focus_session',
+    {
     p_minutes: minutes,
-  });
+      ...(duo ? { p_duo: { sessionId: duo.sessionId, roomHostId: duo.roomHostId } } : {}),
+    }
+  );
 }
 
 export type FocusCompletionResult =
@@ -307,6 +348,8 @@ export type FocusCompletionResult =
       eggReady: boolean;
       eggTier: Rarity | null;
       minutesRemaining: number | null;
+      /** The session was a Duo Timer session verified with a friend */
+      duoVerified: boolean;
     }
   | { ok: false; reason: 'no_active_session' | 'too_early' | 'error'; retryAfterSeconds?: number; error?: string };
 
@@ -321,6 +364,7 @@ interface CompleteFocusResponse {
   egg_ready?: boolean;
   egg_tier?: Rarity | null;
   minutes_remaining?: number | null;
+  duo_verified?: boolean;
 }
 
 export async function completeFocusSessionRpc(): Promise<FocusCompletionResult> {
@@ -343,5 +387,68 @@ export async function completeFocusSessionRpc(): Promise<FocusCompletionResult> 
     eggReady: Boolean(d.egg_ready),
     eggTier: d.egg_tier ?? null,
     minutesRemaining: typeof d.minutes_remaining === 'number' ? d.minutes_remaining : null,
+    duoVerified: d.duo_verified === true,
   };
+}
+
+// --- Social tank rooms (0.3.0-B) ---------------------------------------------------------
+
+/**
+ * Tells the server who shares a live tank room (used by the friend hatch conditions).
+ * Failures are ignored: the room keeps working, only the friend conditions wait for the
+ * next heartbeat.
+ */
+export async function roomHeartbeatRpc(
+  roomHostId: string,
+  musicStatus: 'none' | 'host_sync' | 'own_music'
+): Promise<boolean> {
+  const res = await callRpc<unknown>('room_heartbeat', {
+    p_room_host: roomHostId,
+    p_music_status: musicStatus,
+  });
+  return res.ok;
+}
+
+export async function roomLeaveRpc(): Promise<void> {
+  await callRpc<null>('room_leave');
+}
+
+export interface FriendTank {
+  fishInTank: OwnedFish[];
+  tankCapacity: number;
+  updatedAt: number;
+}
+
+/**
+ * Reads an accepted friend's tank. Row Level Security only returns the save for accepted
+ * friends; anyone else gets "not found".
+ */
+export async function fetchFriendTank(friendId: string): Promise<ApiResult<FriendTank>> {
+  try {
+    const { data, error } = await supabase
+      .from('game_saves')
+      .select('owned_fish, tank_capacity, updated_at')
+      .eq('user_id', friendId)
+      .maybeSingle();
+    if (error) return { ok: false, error: friendlyError(error) };
+    if (!data) {
+      return { ok: false, error: "This tank isn't visible. You can only visit accepted friends." };
+    }
+    const row = data as { owned_fish: unknown; tank_capacity: unknown; updated_at?: string };
+    const owned = Array.isArray(row.owned_fish) ? (row.owned_fish as OwnedFish[]) : [];
+    return {
+      ok: true,
+      data: {
+        fishInTank: owned
+          .filter((f) => f && typeof f === 'object' && typeof f.speciesId === 'string')
+          .map(normalizeOwnedFish)
+          .filter((f) => f.inTank),
+        tankCapacity:
+          typeof row.tank_capacity === 'number' && row.tank_capacity > 0 ? row.tank_capacity : 10,
+        updatedAt: row.updated_at ? Date.parse(row.updated_at) || 0 : 0,
+      },
+    };
+  } catch (err) {
+    return { ok: false, error: friendlyError(err) };
+  }
 }

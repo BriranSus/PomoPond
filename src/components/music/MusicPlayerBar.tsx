@@ -2,9 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   Disc3,
+  Headphones,
   Eye,
   EyeOff,
-  Link2,
   ListMusic,
   Loader2,
   Music2,
@@ -28,8 +28,16 @@ import { MusicPreferencesController } from '../../hooks/useMusicPreferences';
 import { CustomPlaylist, LoopMode, LOOP_MODES, MusicProvider } from '../../types';
 import { NoticeTone } from '../NoticeToast';
 import { PlaylistLibraryPanel } from './PlaylistLibraryPanel';
-import { YouTubeLinkPanel } from './YouTubeLinkPanel';
 import { YouTubeSearchPanel } from './YouTubeSearchPanel';
+
+/** Live tank room hooks for the player (0.3.0-B). */
+export interface MusicRoomControls {
+  /** Set while the room plays the Joint Playlist: search results can be added to it */
+  onAddToJoint?: (videoId: string, title: string) => void;
+  /** Set while listening along with the host */
+  listeningAlongWith?: string;
+  onStopListeningAlong?: () => void;
+}
 
 interface MusicPlayerBarProps {
   snapshot: MusicEngineSnapshot;
@@ -37,15 +45,10 @@ interface MusicPlayerBarProps {
   onVolumeChanged: (vol: number) => void;
   onMuteToggled: () => void;
   onNotify: (tone: NoticeTone, message: string) => void;
+  room?: MusicRoomControls | null;
 }
 
-type YouTubeTab = 'search' | 'playlists' | 'link';
-
-const FADE_OPTIONS = [
-  { label: '1s', ms: 1000 },
-  { label: '2s', ms: 2000 },
-  { label: '3s', ms: 3000 },
-];
+type YouTubeTab = 'search' | 'playlists';
 
 const LOOP_LABELS: Record<LoopMode, string> = {
   off: 'Loop off',
@@ -125,6 +128,7 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
   onVolumeChanged,
   onMuteToggled,
   onNotify,
+  room = null,
 }) => {
   const [collapsed, setCollapsed] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -225,7 +229,6 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
   const ytTabs: Array<{ id: YouTubeTab; label: string; icon: typeof Search }> = [
     { id: 'search', label: 'Search', icon: Search },
     { id: 'playlists', label: 'Playlists', icon: ListMusic },
-    { id: 'link', label: 'Link', icon: Link2 },
   ];
 
   return (
@@ -334,32 +337,8 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
                     ? snapshot.isPlaying
                       ? 'Currently Playing Default OST'
                       : 'Resume Default OST'
-                    : 'Switch to Default OST (Smooth Fade)'}
+                    : 'Switch to Default OST'}
                 </button>
-              </div>
-
-              {/* Smooth Fade Settings Card */}
-              <div className="rounded-xl bg-black/25 border border-white/[0.06] p-3 flex items-center justify-between gap-2">
-                <div>
-                  <div className="text-[11px] font-medium text-slate-200">Smooth Crossfade</div>
-                  <div className="text-[10px] text-slate-400">Gentle volume fades between tracks &amp; sources</div>
-                </div>
-                <div className="flex items-center gap-1">
-                  {FADE_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.ms}
-                      type="button"
-                      onClick={() => music.setFade(true, opt.ms)}
-                      className={`px-2 py-1 rounded-md text-[10px] font-medium transition-colors cursor-pointer ${
-                        snapshot.smoothFadeEnabled && snapshot.fadeDurationMs === opt.ms
-                          ? 'bg-teal-400/20 text-teal-200 border border-teal-400/30'
-                          : 'bg-white/[0.04] text-slate-400 hover:text-slate-200 border border-transparent'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
               </div>
             </div>
           ) : (
@@ -414,7 +393,12 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
                   onPlay={(r) => void handlePlaySearchResult(r)}
                   onAddToPlaylist={addResultToPlaylist}
                   onCreatePlaylistAndAdd={createPlaylistAndAdd}
-                  onUseLinkInstead={() => setYtTab('link')}
+                  onPlayLink={handlePlayLink}
+                  onAddToRoom={
+                    room?.onAddToJoint
+                      ? (r) => room.onAddToJoint?.(r.videoId, r.title)
+                      : undefined
+                  }
                 />
               )}
               {ytTab === 'playlists' && (
@@ -426,14 +410,6 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
                   onRetrySave={music.retrySave}
                   onPlayPlaylist={(p, i) => void handlePlayPlaylist(p, i)}
                   onNotify={onNotify}
-                />
-              )}
-              {ytTab === 'link' && (
-                <YouTubeLinkPanel
-                  savedLinks={prefs.savedYoutubePlaylists}
-                  onPlayLink={handlePlayLink}
-                  onSaveLink={music.saveLink}
-                  onDeleteLink={music.deleteLink}
                 />
               )}
             </div>
@@ -466,7 +442,11 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
             className="flex items-center gap-2 pr-2.5 pl-1.5 py-1.5 rounded-xl hover:bg-white/[0.05] text-xs text-slate-200 transition-colors cursor-pointer"
           >
             <span className="relative flex items-center">
-              <Music2 className="w-3.5 h-3.5 text-teal-300" />
+              {room?.listeningAlongWith ? (
+                <Headphones className="w-3.5 h-3.5 text-blue-400" aria-label="Listening along" />
+              ) : (
+                <Music2 className="w-3.5 h-3.5 text-teal-300" />
+              )}
               {snapshot.isPlaying && (
                 <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-teal-400 animate-pulse" />
               )}
@@ -543,6 +523,25 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
             </div>
           </div>
 
+          {room?.listeningAlongWith && (
+            <div
+              role="status"
+              className="flex items-center justify-between gap-2 mb-2 px-2 py-1 rounded-lg bg-blue-500/15 border border-blue-400/30 text-[10px] text-blue-100"
+            >
+              <span className="flex items-center gap-1.5 min-w-0">
+                <Headphones className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span className="truncate">Listening along with {room.listeningAlongWith}</span>
+              </span>
+              <button
+                type="button"
+                onClick={room.onStopListeningAlong}
+                className="shrink-0 px-1.5 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-blue-50 cursor-pointer"
+              >
+                Leave
+              </button>
+            </div>
+          )}
+
           {/* Slim track progress bar */}
           {snapshot.track.durationSec > 0 && (
             <div className="flex items-center gap-2 mb-2 text-[10px] text-slate-500 tabular-nums">
@@ -557,14 +556,17 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
             </div>
           )}
 
-          {/* Controls row: Shuffle / Prev / Play-Pause / Next / Loop | Volume | Smooth Fade */}
+          {/* Controls row: Shuffle / Prev / Play-Pause / Next / Loop | Volume */}
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1">
-              <ShuffleButton
-                on={snapshot.isShuffled}
-                available={snapshot.shuffleAvailable}
-                onClick={() => music.setShuffle(!snapshot.isShuffled)}
-              />
+              {/* The OST always loops and rotates on its own: shuffle / loop only apply to YouTube */}
+              {snapshot.activeProvider === 'youtube' && (
+                <ShuffleButton
+                  on={snapshot.isShuffled}
+                  available={snapshot.shuffleAvailable}
+                  onClick={() => music.setShuffle(!snapshot.isShuffled)}
+                />
+              )}
               <button
                 type="button"
                 onClick={() => void musicEngine.previous()}
@@ -598,10 +600,12 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
               >
                 <SkipForward className="w-3.5 h-3.5" />
               </button>
-              <LoopButton
-                mode={snapshot.loopMode}
-                onClick={() => music.setLoopMode(nextLoopMode(snapshot.loopMode))}
-              />
+              {snapshot.activeProvider === 'youtube' && (
+                <LoopButton
+                  mode={snapshot.loopMode}
+                  onClick={() => music.setLoopMode(nextLoopMode(snapshot.loopMode))}
+                />
+              )}
             </div>
 
             {/* Volume + Mute */}
@@ -626,20 +630,6 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
                 className="w-14 sm:w-16 accent-teal-400 cursor-pointer h-1"
               />
             </div>
-
-            {/* Smooth Fade Toggle */}
-            <button
-              type="button"
-              onClick={() => music.setFade(!snapshot.smoothFadeEnabled, snapshot.fadeDurationMs)}
-              title={`Smooth fade ${snapshot.smoothFadeEnabled ? `on (${Math.round(snapshot.fadeDurationMs / 1000)}s)` : 'off'} — change duration in Sources`}
-              className={`px-2 py-1 rounded-lg border text-[10px] font-medium transition-colors cursor-pointer shrink-0 ${
-                snapshot.smoothFadeEnabled
-                  ? 'bg-teal-400/15 border-teal-400/30 text-teal-200'
-                  : 'bg-white/[0.03] border-white/[0.07] text-slate-500'
-              }`}
-            >
-              Fade {snapshot.smoothFadeEnabled ? 'On' : 'Off'}
-            </button>
           </div>
         </div>
       )}
