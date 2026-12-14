@@ -320,6 +320,136 @@ export function drawFishOnContext(
   ctx.restore();
 }
 
+/**
+ * Draws the 3D front-facing (head toward viewer) or back-facing (tail toward viewer)
+ * cross-section used during the turntable spin dance so fish smoothly turn in 3D instead
+ * of collapsing into a flat 2D sliver or stretching horizontally.
+ */
+export function drawFishEdgeProfile(
+  ctx: CanvasRenderingContext2D,
+  options: {
+    species: FishSpecies;
+    stars: StarRank;
+    phase: number;
+    scale?: number;
+    shiny?: boolean;
+    /** True when the fish's head is facing the viewer (front half of the turn). */
+    front: boolean;
+  }
+): void {
+  const { species, stars, phase, scale = 1, shiny = false, front } = options;
+  const starScale = stars === 3 ? 1.2 : stars === 2 ? 1.1 : 1.0;
+  const finalScale = scale * starScale;
+  const c = getFishPalette(species, shiny);
+  const finFlutter = Math.sin(phase * 5) * 1.8;
+
+  ctx.save();
+  ctx.scale(finalScale, finalScale);
+
+  // Subtle golden aura for 3-star fish stays consistent through the turn
+  if (stars === 3) {
+    const pulse = 0.22 + Math.sin(phase * 1.4) * 0.06;
+    const grad = ctx.createRadialGradient(0, 0, 5, 0, 0, 38);
+    grad.addColorStop(0, `rgba(251, 191, 36, ${pulse})`);
+    grad.addColorStop(0.6, `rgba(251, 191, 36, ${pulse * 0.35})`);
+    grad.addColorStop(1, 'rgba(251, 191, 36, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, 38, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  if (shiny) drawShinyAura(ctx, phase);
+
+  const isRay = species.shape === 'manta' || species.shape === 'eagleray';
+  const isJelly = species.shape === 'jellyfish' || species.shape === 'twinjelly';
+  const isTall =
+    species.shape === 'angelfish' ||
+    species.shape === 'seahorse' ||
+    species.shape === 'tang';
+
+  if (isJelly) {
+    // Radially symmetric dome looks natural from any turntable angle
+    ctx.fillStyle = c.primary;
+    ctx.globalAlpha = 0.85;
+    ctx.beginPath();
+    ctx.arc(0, -3, 13, Math.PI, 0);
+    ctx.quadraticCurveTo(13, 4, 0, 4);
+    ctx.quadraticCurveTo(-13, 4, -13, -3);
+    ctx.fill();
+    ctx.strokeStyle = c.fin;
+    ctx.lineWidth = 1.6;
+    for (const ox of [-7, -2.5, 2.5, 7]) {
+      ctx.beginPath();
+      ctx.moveTo(ox, 3);
+      ctx.quadraticCurveTo(ox + finFlutter, 12, ox - finFlutter * 0.6, 20);
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
+
+  const bodyRx = isRay ? 18 : isTall ? 6.5 : 8.5;
+  const bodyRy = isRay ? 6.5 : isTall ? 13 : 9.5;
+
+  // Side pectoral fins flaring symmetrically left & right
+  ctx.fillStyle = c.fin;
+  ctx.beginPath();
+  ctx.ellipse(-bodyRx - 3.5, 1.5 + finFlutter * 0.4, 5.5, 2.6, -0.35, 0, Math.PI * 2);
+  ctx.ellipse(bodyRx + 3.5, 1.5 - finFlutter * 0.4, 5.5, 2.6, 0.35, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Dorsal crest ridge
+  ctx.fillStyle = c.secondary;
+  ctx.beginPath();
+  ctx.ellipse(0, -bodyRy - 3, 2.4, 5.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Rounded 3D torso cross-section
+  ctx.fillStyle = c.primary;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, bodyRx, bodyRy, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Subtle dorsal/belly shading for 3D volume
+  ctx.fillStyle = front ? c.accent : c.secondary;
+  ctx.globalAlpha = front ? 0.25 : 0.4;
+  ctx.beginPath();
+  ctx.ellipse(0, front ? -bodyRy * 0.25 : 0, bodyRx * 0.65, bodyRy * 0.55, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+
+  if (front) {
+    // Symmetric front-facing eyes peeking toward the viewer
+    const eyeX = Math.max(3.6, bodyRx * 0.55);
+    const eyeY = -bodyRy * 0.18;
+    for (const side of [-1, 1]) {
+      ctx.fillStyle = '#071319';
+      ctx.beginPath();
+      ctx.arc(side * eyeX, eyeY, 2.1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.75)';
+      ctx.beginPath();
+      ctx.arc(side * eyeX + 0.5, eyeY - 0.6, 0.7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else {
+    // Back-facing pass: tail fin silhouette + gentle depth shadow
+    ctx.fillStyle = 'rgba(4, 14, 20, 0.22)';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, bodyRx, bodyRy, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = c.fin;
+    ctx.beginPath();
+    ctx.moveTo(finFlutter * 0.6, -bodyRy * 0.75);
+    ctx.quadraticCurveTo(finFlutter * 1.4 + 2.5, 0, finFlutter * 0.6, bodyRy * 0.75);
+    ctx.quadraticCurveTo(finFlutter * 0.4 - 2.5, 0, finFlutter * 0.6, -bodyRy * 0.75);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
 function drawEye(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, silhouette: boolean) {
   if (silhouette) return;
   ctx.fillStyle = '#071319';

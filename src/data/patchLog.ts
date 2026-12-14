@@ -33,7 +33,7 @@ export const PATCH_LOG: PatchRelease[] = [
       },
       {
         kind: 'fixed',
-        text: 'Fixed the high-BPM fish "spin" dance so fish perform a clean 360° spin instead of elongating/squishing horizontally.',
+        text: 'Fixed the high-BPM fish "spin" dance into a clean 3D turntable spin (with proper transform order, subtle depth perspective, and a rounded front/back profile) so fish no longer elongate or shear horizontally.',
       },
       {
         kind: 'fixed',
