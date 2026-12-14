@@ -24,6 +24,7 @@ import { tankRoom } from './room/TankRoomClient';
 import { isDuoMinutes } from './room/roomProtocol';
 import { parseYouTubeUrl } from './audio/providers/YouTubeProvider';
 import { Notice, NoticeToast, NoticeTone } from './components/NoticeToast';
+import { PatchLogModal } from './components/PatchLogModal';
 import { PomodoroWidget } from './components/PomodoroWidget';
 import { ProfileModal } from './components/ProfileModal';
 import { DevToolsPanel } from './components/DevToolsPanel';
@@ -31,6 +32,7 @@ import { buildHatchContext, resolveTimeZone, toServerHatchContext } from './util
 import { TitleScreen } from './components/TitleScreen';
 import { TopBar } from './components/TopBar';
 import { EGG_BY_TIER } from './data/eggs';
+import { hasUnreadPatch, LATEST_PATCH, markPatchLogSeen } from './data/patchLog';
 import { SPECIES_BY_ID } from './data/species';
 import {
   SessionCompletePayload,
@@ -109,6 +111,8 @@ export default function App() {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [authModalMode, setAuthModalMode] = useState<AuthModalMode | null>(null);
   const [showProfileModal, setShowProfileModal] = useState(false);
+  const [showPatchLog, setShowPatchLog] = useState(false);
+  const [unreadPatch, setUnreadPatch] = useState<boolean>(() => hasUnreadPatch());
 
   // Title Screen & Fade/Zoom transition phase
   const [screenPhase, setScreenPhase] = useState<ScreenPhase>('title');
@@ -165,13 +169,16 @@ export default function App() {
 
   const stateRef = useRef<GameState>(gameState);
   const sessionRef = useRef<Session | null>(session);
+  const cloudLoadedRef = useRef(cloudLoaded);
   const economyBusyRef = useRef(false);
   const completionRetryRef = useRef<number | null>(null);
+  const pendingCompletionRef = useRef<SessionCompletePayload | null>(null);
   const hydratedUserIdRef = useRef<string | null>(null);
   const musicLoadTimerRef = useRef<number | null>(null);
 
   stateRef.current = gameState;
   sessionRef.current = session;
+  cloudLoadedRef.current = cloudLoaded;
 
   const showNotice = useCallback(
     (tone: NoticeTone, message: string, action?: { label: string; run: () => void }) => {
@@ -288,7 +295,7 @@ export default function App() {
       if (hydratedUserIdRef.current === user.id) return;
       hydratedUserIdRef.current = user.id;
       loadMusicLibrary(user.id);
-      const [loadedProfile, loadedSave, offsetMs, incomingReqCountRes] = await Promise.all([
+      const [loadedProfile, loadedSaveResult, offsetMs, incomingReqCountRes] = await Promise.all([
         fetchOrCreateProfile(user),
         fetchOrCreateGameSave(user.id),
         fetchServerTimeOffsetMs(),
@@ -301,10 +308,49 @@ export default function App() {
       if (hydratedUserIdRef.current !== user.id) return;
 
       setProfile(loadedProfile);
-      setGameState(loadedSave);
+      setGameState(loadedSaveResult.state);
       setServerTimeOffsetMs(offsetMs);
       setPendingFriendRequests(incomingReqCountRes.count ?? 0);
+      cloudLoadedRef.current = true;
       setCloudLoaded(true);
+
+      // Flush any focus session that finished on mount before auth/cloud finished loading,
+      // or claim an already-finished server active_focus (e.g., closed tab / multi-device).
+      const pending = pendingCompletionRef.current;
+      if (pending) {
+        pendingCompletionRef.current = null;
+        void applyFocusCompletionRef.current(pending, false);
+        return;
+      }
+
+      const srvFocus = loadedSaveResult.activeFocus;
+      if (srvFocus) {
+        const serverNowMs = Date.now() + offsetMs;
+        const elapsedMs = serverNowMs - srvFocus.startedAtMs;
+        const requiredMs = srvFocus.minutes * 60_000 - 60_000;
+        if (elapsedMs >= requiredMs) {
+          void applyFocusCompletionRef.current(
+            {
+              completedMode: 'focus',
+              nextMode: 'shortBreak',
+              creditMinutes: srvFocus.minutes,
+              cycleCount: 1,
+              completedWhileAway: true,
+            },
+            false
+          );
+        } else if (pomodoroTimerRef.current.status === 'idle') {
+          const endLocal = srvFocus.startedAtMs + srvFocus.minutes * 60_000 - offsetMs;
+          if (endLocal > Date.now() + 2000) {
+            syncExternalFocusRef.current({
+              status: 'running',
+              presetMinutes: srvFocus.minutes,
+              endTime: endLocal,
+              remainingMs: endLocal - Date.now(),
+            });
+          }
+        }
+      }
     },
     [loadMusicLibrary]
   );
@@ -334,6 +380,8 @@ export default function App() {
           void hydrateUserSession(newSession);
         } else {
           hydratedUserIdRef.current = null;
+          cloudLoadedRef.current = false;
+          pendingCompletionRef.current = null;
           setProfile(null);
           setCloudLoaded(false);
           setGameState(createStarterGameState());
@@ -369,6 +417,12 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [session]);
 
+  const handleOpenPatchLog = useCallback(() => {
+    setShowPatchLog(true);
+    setUnreadPatch(false);
+    markPatchLogSeen(LATEST_PATCH.version);
+  }, []);
+
   const handleClickToStart = useCallback(() => {
     if (screenPhase !== 'title') return;
     // User gesture unlocks Web Audio SFX + smoothly fades in active music source
@@ -376,8 +430,14 @@ export default function App() {
     setScreenPhase('entering');
     window.setTimeout(() => {
       setScreenPhase('playing');
+      if (hasUnreadPatch()) {
+        showNotice('info', `PomoPond updated to v${LATEST_PATCH.version} — ${LATEST_PATCH.title}.`, {
+          label: 'Patch Log',
+          run: handleOpenPatchLog,
+        });
+      }
     }, 800);
-  }, [screenPhase]);
+  }, [screenPhase, showNotice, handleOpenPatchLog]);
 
   const handleSignOut = useCallback(async () => {
     // Keeps the room effect from re-joining your own room when `visiting` is cleared below
@@ -512,6 +572,11 @@ export default function App() {
     []
   );
 
+  const applyFocusCompletionRef = useRef<
+    (payload: SessionCompletePayload, isRetry: boolean) => Promise<void>
+  >(async () => {});
+  applyFocusCompletionRef.current = applyFocusCompletion;
+
   const handleSessionComplete = useCallback(
     (payload: SessionCompletePayload) => {
       const { completedMode, nextMode, cycleCount, completedWhileAway } = payload;
@@ -542,7 +607,11 @@ export default function App() {
 
       // A finished Duo session hands the timer back (the break that follows is personal)
       if (duoOwnerRef.current) setDuoOwner(null);
-      if (!sessionRef.current) return;
+      if (!sessionRef.current || !cloudLoadedRef.current) {
+        // Queue until auth + cloud save finish hydrating (e.g. tab reopened after timer ended)
+        pendingCompletionRef.current = payload;
+        return;
+      }
       void applyFocusCompletion(payload, false);
     },
     [applyFocusCompletion, setDuoOwner]
@@ -582,14 +651,25 @@ export default function App() {
     // A fresh focus session is registered with the server so its reward can be verified.
     const { mode, status, presetMinutes } = pomodoro.timer;
     if (mode === 'focus' && status === 'idle' && sessionRef.current) {
-      void startFocusSessionRpc(presetMinutes).then((res) => {
-        if (!res.ok) {
-          showNotice(
-            'error',
-            `Couldn't register this focus session with the server, so it may not earn a reward. ${res.error}`
-          );
+      const registerWithRetry = async (attempt: number): Promise<void> => {
+        const res = await startFocusSessionRpc(presetMinutes);
+        if (res.ok) {
+          if (res.data.autoCreditedPrevious && res.data.state) {
+            setGameState(res.data.state);
+            showNotice('success', 'Your previous completed focus session was credited to your incubator.');
+          }
+          return;
         }
-      });
+        if (attempt < 1) {
+          window.setTimeout(() => void registerWithRetry(attempt + 1), 2000);
+          return;
+        }
+        showNotice(
+          'error',
+          `Couldn't register this focus session with the server, so it may not earn a reward. ${res.error}`
+        );
+      };
+      void registerWithRetry(0);
     }
     pomodoro.start();
   }, [notificationPermission, pomodoro, showNotice]);
@@ -678,6 +758,8 @@ export default function App() {
   const pomodoroTimerRef = useRef(pomodoro.timer);
   pomodoroTimerRef.current = pomodoro.timer;
   const { syncExternalFocus, selectPreset: selectLocalPreset } = pomodoro;
+  const syncExternalFocusRef = useRef(syncExternalFocus);
+  syncExternalFocusRef.current = syncExternalFocus;
   const { duo: roomDuo, hostId: roomHost } = room;
 
   useEffect(() => {
@@ -787,6 +869,11 @@ export default function App() {
       : 'The Joint Playlist is not active right now.';
   }, []);
 
+  const listeningTargetName = room.listeningToUserId
+    ? room.participants.find((p) => p.userId === room.listeningToUserId)?.displayName ??
+      roomHostName
+    : roomHostName;
+
   const musicRoomControls: MusicRoomControls | null = room.isCoop
     ? {
         onAddToJoint:
@@ -797,7 +884,7 @@ export default function App() {
                 }
               }
             : undefined,
-        listeningAlongWith: room.listeningAlong ? roomHostName : undefined,
+        listeningAlongWith: room.listeningAlong ? listeningTargetName : undefined,
         onStopListeningAlong: () => void tankRoom.setListeningAlong(false),
       }
     : null;
@@ -807,7 +894,7 @@ export default function App() {
       room={room}
       onSetTimerMode={(mode) => tankRoom.setTimerMode(mode)}
       onSetMusicMode={(mode) => tankRoom.setMusicMode(mode)}
-      onListenAlong={(on) => void tankRoom.setListeningAlong(on)}
+      onListenAlong={(on, targetUserId) => void tankRoom.setListeningAlong(on, targetUserId)}
       onSkip={() => tankRoom.skipJointTrack()}
       onAddLink={handleAddRoomLink}
     />
@@ -974,6 +1061,8 @@ export default function App() {
           onOpenAuth={(mode) => setAuthModalMode(mode)}
           onClickToStart={handleClickToStart}
           onSignOut={handleSignOut}
+          hasUnreadPatch={unreadPatch}
+          onOpenPatchLog={handleOpenPatchLog}
         />
       )}
 
@@ -1008,6 +1097,8 @@ export default function App() {
             onTestNotification={handleTestNotification}
             profile={profile}
             onOpenProfile={() => setShowProfileModal(true)}
+            hasUnreadPatch={unreadPatch}
+            onOpenPatchLog={handleOpenPatchLog}
           />
 
           {/* Main Content Area */}
@@ -1259,10 +1350,13 @@ export default function App() {
             />
           )}
 
-          {/* Status / error toast (save failures, server rejections) */}
+      {/* Status / error toast (save failures, server rejections) */}
           <NoticeToast notice={notice} onClose={dismissNotice} />
         </div>
       )}
+
+      {/* Patch Log Modal (accessible from both Title Screen and Top Bar) */}
+      {showPatchLog && <PatchLogModal onClose={() => setShowPatchLog(false)} />}
     </div>
   );
 }

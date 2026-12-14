@@ -10,10 +10,10 @@ interface AquariumCanvasProps {
   danceMode?: DanceMode;
 }
 
-/** Dance tempo: bounce ≈ 128 BPM (one hop per beat), spin ≈ 172 BPM (one turn every two beats). */
+/** Dance tempo: bounce ≈ 128 BPM (one hop per beat), spin ≈ 172 BPM (one full 360° spin every two beats). */
 const BOUNCE_BEAT_HZ = 128 / 60;
-const SPIN_BEAT_HZ = 250 / 60;
-/** Full turns per second of the spin dance (continuous, no rest between turns). */
+const SPIN_BEAT_HZ = 172 / 60;
+/** Full 360° turns per second of the spin dance (continuous, no rest between turns). */
 const SPIN_TURNS_PER_SEC = SPIN_BEAT_HZ / 2;
 /** Peak vertical stretch / squash of the bounce dance (fraction of the sprite height). */
 const BOUNCE_STRETCH = 0.6;
@@ -352,15 +352,14 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
           spinAngle %= TURN * 1000; // keep the number small on long sessions
         }
       }
-      // A 2D sprite turning around its vertical axis: the width follows cos(angle) and the
-      // sprite shows its other side (mirrored) for the back half of the turn
-      let spinScaleX = 1;
-      if (spinAngle > 0) {
-        const c = Math.cos(spinAngle);
-        spinScaleX = reducedMotion
-          ? 0.85 + 0.15 * c // gentle breathing instead of a full turn
-          : Math.sign(c || 1) * Math.max(0.06, Math.abs(c));
-      }
+      // True 360° rotation around the fish's center (never scales/elongates X).
+      // With prefers-reduced-motion, uses a gentle rocking tilt instead of a full spin.
+      const spinRotation =
+        spinAngle > 0
+          ? reducedMotion
+            ? Math.sin(spinAngle) * 0.22
+            : spinAngle
+          : 0;
 
       for (const swimmer of swimmersRef.current.values()) {
         const species = SPECIES_BY_ID[swimmer.speciesId];
@@ -425,11 +424,13 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
           ctx.scale(bounceScaleX, bounceScaleY);
           ctx.translate(0, -anchorY);
         }
-        if (spinScaleX !== 1) {
-          ctx.scale(spinScaleX, 1);
-        }
-        if (species.shape !== 'seahorse' && species.shape !== 'jellyfish' && species.shape !== 'twinjelly') {
-          ctx.rotate(tilt * swimmer.facing);
+        const baseTilt =
+          species.shape !== 'seahorse' && species.shape !== 'jellyfish' && species.shape !== 'twinjelly'
+            ? tilt * swimmer.facing
+            : 0;
+        const totalRotation = baseTilt + spinRotation * swimmer.facing;
+        if (totalRotation !== 0) {
+          ctx.rotate(totalRotation);
         }
         drawFishOnContext(ctx, {
           species,

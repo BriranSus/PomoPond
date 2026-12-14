@@ -4,12 +4,14 @@ import {
   BellOff,
   Coins,
   Loader2,
+  ScrollText,
   TrendingUp,
   Volume1,
   Volume2,
   VolumeX,
   Waves,
 } from 'lucide-react';
+import { LATEST_PATCH } from '../data/patchLog';
 import { UserProfile } from '../types';
 import { NotificationPermissionState } from '../utils/notifications';
 import { formatGold, OfflineGoldSnapshot } from '../utils/offlineGold';
@@ -31,6 +33,8 @@ interface TopBarProps {
   onTestNotification: () => void;
   profile: UserProfile | null;
   onOpenProfile: () => void;
+  hasUnreadPatch: boolean;
+  onOpenPatchLog: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -49,6 +53,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onTestNotification,
   profile,
   onOpenProfile,
+  hasUnreadPatch,
+  onOpenPatchLog,
 }) => {
   const [showVolumeSlider, setShowVolumeSlider] = useState(false);
   const canCollect = offlineSnapshot.accumulatedGold >= 0.1 && !collectingGold;
@@ -218,6 +224,25 @@ export const TopBar: React.FC<TopBarProps> = ({
             </div>
           )}
         </div>
+
+        {/* Patch Log Button */}
+        <button
+          type="button"
+          onClick={onOpenPatchLog}
+          title={`Patch Log · v${LATEST_PATCH.version}`}
+          className="relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] text-xs text-slate-300 hover:text-slate-100 transition-colors cursor-pointer"
+        >
+          <ScrollText className="w-3.5 h-3.5 text-teal-300/85" />
+          <span className="hidden xl:inline font-mono text-[11px]">
+            v{LATEST_PATCH.version}
+          </span>
+          {hasUnreadPatch && (
+            <span
+              className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-teal-400 ring-2 ring-[#07131a]"
+              aria-label="New update available"
+            />
+          )}
+        </button>
 
         {/* User Profile Button */}
         {profile && (

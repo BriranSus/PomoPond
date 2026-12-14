@@ -600,4 +600,39 @@ describe('TankRoomClient (two clients over a fake Realtime bus)', () => {
     expect(visitor.client.getSnapshot().hostId).toBe(VISITOR);
     expect([...bus.channels].filter((c) => c.userId === VISITOR).map((c) => c.topic)).toEqual([`tank:${VISITOR}`]);
   });
+
+  it('host can listen along to a guest music, follow track changes, and restore when guest leaves', async () => {
+    const { host, visitor } = await liveRoom();
+    // Guest plays their own YouTube track
+    visitor.music.playYouTube(VIDEO_C, 'Guest Song', 'mine', 'g1');
+    await settle();
+
+    // Host sees the guest's track in participantMusic
+    expect(host.client.getSnapshot().participantMusic[VISITOR]).toMatchObject({
+      videoId: VIDEO_C,
+      title: 'Guest Song',
+      isPlaying: true,
+    });
+
+    // Host chooses to listen along with the guest
+    await host.client.setListeningAlong(true, VISITOR);
+    await settle();
+    expect(host.client.getSnapshot().listeningAlong).toBe(true);
+    expect(host.client.getSnapshot().listeningToUserId).toBe(VISITOR);
+    expect(host.music.calls).toContain(`follow:${VIDEO_C}:true`);
+    expect(host.music.snap().track.videoId).toBe(VIDEO_C);
+
+    // Guest switches track: host follows automatically
+    visitor.music.playYouTube(VIDEO_B, 'Guest Song 2', 'mine', 'g2');
+    await settle();
+    expect(host.music.calls).toContain(`follow:${VIDEO_B}:true`);
+    expect(host.music.snap().track.videoId).toBe(VIDEO_B);
+
+    // Guest leaves the tank: host stops listening along and gets their own music back
+    await visitor.client.leave();
+    await settle();
+    expect(host.client.getSnapshot().listeningAlong).toBe(false);
+    expect(host.client.getSnapshot().listeningToUserId).toBeNull();
+    expect(host.music.calls).toContain('restore');
+  });
 });

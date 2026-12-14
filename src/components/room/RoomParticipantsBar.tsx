@@ -14,7 +14,7 @@ interface RoomParticipantsBarProps {
   room: RoomSnapshot;
   onSetTimerMode: (mode: RoomTimerMode) => void;
   onSetMusicMode: (mode: RoomMusicMode) => void;
-  onListenAlong: (on: boolean) => void;
+  onListenAlong: (on: boolean, targetUserId?: string) => void;
   onSkip: () => void;
   /** Adds a YouTube link to the Joint Room Queue; returns an error message or null */
   onAddLink: (url: string) => string | null;
@@ -88,30 +88,44 @@ export const RoomParticipantsBar: React.FC<RoomParticipantsBarProps> = ({
   onSkip,
   onAddLink,
 }) => {
-  const [popoverOpen, setPopoverOpen] = useState(false);
+  const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [link, setLink] = useState('');
   const [linkError, setLinkError] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const triggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const popoverId = useId();
   const hostOnlyHintId = useId();
   const popoverRef = useRef<HTMLDivElement | null>(null);
 
   const host = room.participants.find((p) => p.role === 'host') ?? null;
+  const selectedParticipant = selectedUserId
+    ? room.participants.find((p) => p.userId === selectedUserId) ?? null
+    : null;
+  const popoverOpen = selectedParticipant !== null;
   const hostName = host?.displayName ?? 'Host';
   const isJoint = room.config.musicMode === 'joint';
   const music = room.music;
+  const selectedMusic = selectedParticipant
+    ? selectedParticipant.role === 'host'
+      ? room.music
+      : room.participantMusic[selectedParticipant.userId] ?? null
+    : null;
+  const isFollowingSelected =
+    selectedParticipant !== null &&
+    room.listeningAlong &&
+    room.listeningToUserId === selectedParticipant.userId;
 
-  // Close on outside click / Escape (focus goes back to the host avatar)
+  // Close on outside click / Escape (focus goes back to the selected avatar)
   useEffect(() => {
     if (!popoverOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setPopoverOpen(false);
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setSelectedUserId(null);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setPopoverOpen(false);
-        triggerRef.current?.focus();
+        const prevId = selectedUserId;
+        setSelectedUserId(null);
+        if (prevId) triggerRefs.current[prevId]?.focus();
       }
     };
     document.addEventListener('mousedown', onDown);
@@ -120,16 +134,16 @@ export const RoomParticipantsBar: React.FC<RoomParticipantsBarProps> = ({
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey);
     };
-  }, [popoverOpen]);
+  }, [popoverOpen, selectedUserId]);
 
   // Move focus into the dialog when it opens
   useEffect(() => {
     if (popoverOpen) popoverRef.current?.focus();
-  }, [popoverOpen]);
+  }, [popoverOpen, selectedUserId]);
 
   // The popover belongs to a live room only
   useEffect(() => {
-    if (!room.isCoop) setPopoverOpen(false);
+    if (!room.isCoop) setSelectedUserId(null);
   }, [room.isCoop]);
 
   const submitLink = (e: React.FormEvent) => {
@@ -154,38 +168,35 @@ export const RoomParticipantsBar: React.FC<RoomParticipantsBarProps> = ({
         {p.isSelf ? 'You' : p.displayName}
       </span>
     );
-    if (p.role === 'host') {
-      return (
-        <button
-          key={p.userId}
-          ref={triggerRef}
-          type="button"
-          onClick={() => setPopoverOpen((o) => !o)}
-          aria-haspopup="dialog"
-          aria-expanded={popoverOpen}
-          aria-controls={popoverOpen ? popoverId : undefined}
-          aria-label={`${p.displayName} (host) · ${musicStatusLabel(p.musicStatus)}. Show room music`}
-          className="flex flex-col items-center gap-1 px-1.5 pt-2 pb-1 rounded-xl hover:bg-white/[0.05] focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-300 cursor-pointer"
-        >
-          {avatar}
-          <span className="flex items-center gap-1">
-            {caption}
+    const isSelected = selectedUserId === p.userId;
+    const roleSuffix = p.role === 'host' ? ' (host)' : '';
+    return (
+      <button
+        key={p.userId}
+        ref={(el) => {
+          triggerRefs.current[p.userId] = el;
+        }}
+        type="button"
+        onClick={() => setSelectedUserId((cur) => (cur === p.userId ? null : p.userId))}
+        aria-haspopup="dialog"
+        aria-expanded={isSelected}
+        aria-controls={isSelected ? popoverId : undefined}
+        aria-label={`${p.displayName}${roleSuffix} · ${musicStatusLabel(p.musicStatus)}. Show music`}
+        title={p.trackTitle ? `${p.displayName} · ${p.trackTitle}` : `Click to view ${p.displayName}'s music`}
+        className={`flex flex-col items-center gap-1 px-1.5 pt-2 pb-1 rounded-xl transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-300 cursor-pointer ${
+          isSelected ? 'bg-white/[0.08]' : 'hover:bg-white/[0.05]'
+        }`}
+      >
+        {avatar}
+        <span className="flex items-center gap-1">
+          {caption}
+          {p.role === 'host' && (
             <span className="px-1 rounded bg-blue-500/20 text-[8px] font-semibold uppercase tracking-wide text-blue-200">
               Host
             </span>
-          </span>
-        </button>
-      );
-    }
-    return (
-      <div
-        key={p.userId}
-        className="flex flex-col items-center gap-1 px-1.5 pt-2 pb-1"
-        title={p.trackTitle ? `${p.displayName} · ${p.trackTitle}` : undefined}
-      >
-        {avatar}
-        {caption}
-      </div>
+          )}
+        </span>
+      </button>
     );
   };
 
@@ -250,32 +261,40 @@ export const RoomParticipantsBar: React.FC<RoomParticipantsBarProps> = ({
         )}
       </section>
 
-      {popoverOpen && host && (
+      {popoverOpen && selectedParticipant && (
         <div
           id={popoverId}
           ref={popoverRef}
           tabIndex={-1}
           role="dialog"
-          aria-label={`${hostName}'s room music`}
+          aria-label={`${selectedParticipant.displayName}'s music`}
           className="outline-none absolute z-40 left-0 right-0 mt-2 rounded-2xl bg-[#0a1c26]/97 backdrop-blur-xl border border-white/[0.1] shadow-2xl shadow-black/60 p-3.5 text-slate-100"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="text-[10px] uppercase tracking-wider text-slate-500">
-                {isJoint ? 'Joint Playlist · now playing' : `${host.isSelf ? 'You are' : `${hostName} is`} listening to`}
+                {selectedParticipant.role === 'host' && isJoint
+                  ? 'Joint Playlist · now playing'
+                  : `${selectedParticipant.isSelf ? 'You are' : `${selectedParticipant.displayName} is`} listening to`}
               </div>
-              <div className="mt-0.5 text-xs font-medium text-slate-100 truncate" title={music?.title}>
-                {music?.videoId ? music.title || 'YouTube video' : 'Nothing on YouTube right now'}
+              <div
+                className="mt-0.5 text-xs font-medium text-slate-100 truncate"
+                title={selectedMusic?.title || selectedParticipant.trackTitle || undefined}
+              >
+                {selectedMusic?.videoId
+                  ? selectedMusic.title || 'YouTube video'
+                  : selectedParticipant.trackTitle || 'Nothing on YouTube right now'}
               </div>
-              {music?.videoId && !music.isPlaying && (
+              {selectedMusic?.videoId && !selectedMusic.isPlaying && (
                 <div className="text-[10px] text-amber-200/80 mt-0.5">Paused</div>
               )}
             </div>
             <button
               type="button"
               onClick={() => {
-                setPopoverOpen(false);
-                triggerRef.current?.focus();
+                const prevId = selectedParticipant.userId;
+                setSelectedUserId(null);
+                triggerRefs.current[prevId]?.focus();
               }}
               aria-label="Close"
               className="p-1 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-white/[0.06] cursor-pointer"
@@ -284,7 +303,7 @@ export const RoomParticipantsBar: React.FC<RoomParticipantsBarProps> = ({
             </button>
           </div>
 
-          {isJoint && (
+          {selectedParticipant.role === 'host' && isJoint && (
             <div className="mt-3">
               <div className="flex items-center justify-between mb-1.5">
                 <span className="flex items-center gap-1 text-[10px] uppercase tracking-wider text-slate-500">
@@ -355,9 +374,9 @@ export const RoomParticipantsBar: React.FC<RoomParticipantsBarProps> = ({
             </div>
           )}
 
-          {!room.isHost && (
+          {!selectedParticipant.isSelf && (
             <div className="mt-3">
-              {room.listeningAlong ? (
+              {isFollowingSelected ? (
                 <button
                   type="button"
                   onClick={() => onListenAlong(false)}
@@ -369,25 +388,29 @@ export const RoomParticipantsBar: React.FC<RoomParticipantsBarProps> = ({
               ) : (
                 <button
                   type="button"
-                  onClick={() => onListenAlong(true)}
-                  disabled={!music?.videoId}
+                  onClick={() => onListenAlong(true, selectedParticipant.userId)}
+                  disabled={!selectedMusic?.videoId}
                   className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl border text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   style={{
-                    background: `${HOST_HEADSET_COLOR}26`,
-                    borderColor: `${HOST_HEADSET_COLOR}66`,
-                    color: '#dbeafe',
+                    background: `${
+                      selectedParticipant.role === 'host' ? HOST_HEADSET_COLOR : OWN_MUSIC_HEADSET_COLOR
+                    }26`,
+                    borderColor: `${
+                      selectedParticipant.role === 'host' ? HOST_HEADSET_COLOR : OWN_MUSIC_HEADSET_COLOR
+                    }66`,
+                    color: selectedParticipant.role === 'host' ? '#dbeafe' : '#fee2e2',
                   }}
                 >
                   <Headphones className="w-3.5 h-3.5" aria-hidden="true" />
-                  Listen Along with {hostName}
+                  Listen Along with {selectedParticipant.displayName}
                 </button>
               )}
               <p className="mt-1.5 text-[10px] text-slate-500 leading-relaxed">
-                {room.listeningAlong
-                  ? 'Your player follows the host. Picking your own song leaves the room music.'
-                  : music?.videoId
+                {isFollowingSelected
+                  ? `Your player follows ${selectedParticipant.displayName}. Picking your own song leaves their audio.`
+                  : selectedMusic?.videoId
                   ? 'Your own music pauses and comes back when you stop listening along.'
-                  : `${hostName} isn't playing YouTube right now.`}
+                  : `${selectedParticipant.displayName} isn't playing YouTube right now.`}
               </p>
             </div>
           )}

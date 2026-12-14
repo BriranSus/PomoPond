@@ -397,6 +397,8 @@ export const PomodoroWidget: React.FC<PomodoroWidgetProps> = ({
                   <div className="text-[11px] text-slate-400 tabular-nums">
                     {isReadyToHatch
                       ? 'Ready to hatch'
+                      : incubator.minutesRemaining < incubator.totalMinutes
+                      ? `${incubator.totalMinutes - incubator.minutesRemaining} / ${incubator.totalMinutes}m · ${incubator.minutesRemaining}m left`
                       : `${incubator.minutesRemaining}m / ${incubator.totalMinutes}m left`}
                   </div>
                 </div>
@@ -419,7 +421,7 @@ export const PomodoroWidget: React.FC<PomodoroWidgetProps> = ({
                 <div
                   className="h-full rounded-full transition-all duration-500"
                   style={{
-                    width: `${Math.round(eggProgress * 100)}%`,
+                    width: `${eggProgress > 0 ? Math.max(4, Math.round(eggProgress * 100)) : 0}%`,
                     backgroundColor: eggMeta?.hex || '#2dd4bf',
                   }}
                 />

@@ -197,4 +197,29 @@ describe('message validation', () => {
     const m = parseRoomMessage({ type: 'music_sync', from: HOST, videoId: null, isPlaying: true, timestampSec: 0, updatedAt: 1 });
     expect(m && m.type === 'music_sync' && m.isPlaying).toBe(false);
   });
+
+  it('validates participant_music messages sent by guests', () => {
+    const ok = parseRoomMessage({
+      type: 'participant_music',
+      from: VISITOR,
+      videoId: VIDEO,
+      title: 'Guest Track',
+      isPlaying: true,
+      timestampSec: 12,
+      updatedAt: 5000,
+    });
+    expect(ok).toEqual({
+      type: 'participant_music',
+      from: VISITOR,
+      videoId: VIDEO,
+      title: 'Guest Track',
+      isPlaying: true,
+      timestampSec: 12,
+      updatedAt: 5000,
+      jointKey: null,
+    });
+    expect(
+      parseRoomMessage({ type: 'participant_music', from: VISITOR, videoId: 'bad', timestampSec: 0, updatedAt: 1 })
+    ).toBeNull();
+  });
 });

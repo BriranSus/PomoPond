@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
-import { AlertCircle, LogIn, LogOut, UserPlus } from 'lucide-react';
+import { AlertCircle, LogIn, LogOut, ScrollText, UserPlus } from 'lucide-react';
+import { LATEST_PATCH } from '../data/patchLog';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { UserProfile } from '../types';
 import { AuthModalMode } from './AuthModal';
@@ -14,6 +15,8 @@ interface TitleScreenProps {
   onOpenAuth: (mode: AuthModalMode) => void;
   onClickToStart: () => void;
   onSignOut: () => void;
+  hasUnreadPatch: boolean;
+  onOpenPatchLog: () => void;
 }
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
@@ -25,6 +28,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onOpenAuth,
   onClickToStart,
   onSignOut,
+  hasUnreadPatch,
+  onOpenPatchLog,
 }) => {
   const displayName =
     profile?.display_name ||
@@ -153,8 +158,27 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           )}
         </div>
 
-        <div className="mt-6 space-y-1.5 text-[10px] text-slate-500">
-          <div>Beta v0.3.0-B · Visit Friends&apos; Tanks, Duo Timer &amp; Listen Along</div>
+        <div className="mt-6 space-y-2 text-[10px] text-slate-500">
+          <div className="flex items-center justify-center gap-2">
+            <span>Beta v{LATEST_PATCH.version} · {LATEST_PATCH.title}</span>
+          </div>
+          <div>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenPatchLog();
+              }}
+              onKeyDown={(e) => e.stopPropagation()}
+              className="relative inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-[11px] text-teal-200/90 hover:text-teal-100 transition-colors cursor-pointer"
+            >
+              <ScrollText className="w-3 h-3" />
+              What&apos;s New · Patch Log
+              {hasUnreadPatch && (
+                <span className="w-1.5 h-1.5 rounded-full bg-teal-400 animate-pulse" />
+              )}
+            </button>
+          </div>
           <div className="flex items-center justify-center gap-3 text-slate-400">
             <a
               href={`${import.meta.env.BASE_URL}privacy.html`}

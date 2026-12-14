@@ -832,6 +832,11 @@ declare
   v_session uuid;
   v_host uuid;
   v_duo_registered boolean := false;
+  v_prev_minutes integer;
+  v_prev_started timestamptz;
+  v_prev_elapsed numeric;
+  v_prev_remaining integer;
+  v_auto_credited boolean := false;
 begin
   if p_minutes is null or p_minutes not in (15, 25, 50) then
     raise exception 'Invalid focus duration' using errcode = 'P0001';
@@ -872,6 +877,37 @@ begin
     );
   end if;
 
+  -- Never silently lose an already-finished previous focus session (e.g., if the tab was
+  -- closed when the previous Pomodoro finished): credit it to the incubator/gold first!
+  if v_save.active_focus is not null then
+    v_prev_minutes := coalesce((v_save.active_focus ->> 'minutes')::integer, 0);
+    v_prev_started := (v_save.active_focus ->> 'startedAt')::timestamptz;
+    if v_prev_minutes in (15, 25, 50) and v_prev_started is not null then
+      v_prev_elapsed := extract(epoch from (now() - v_prev_started));
+      if v_prev_elapsed >= (v_prev_minutes * 60 - 60) then
+        if v_save.incubator is not null
+           and coalesce((v_save.incubator ->> 'minutesRemaining')::numeric, 0) > 0 then
+          v_prev_remaining := greatest(
+            0,
+            floor((v_save.incubator ->> 'minutesRemaining')::numeric)::integer - v_prev_minutes
+          );
+          v_save.incubator := jsonb_set(v_save.incubator, '{minutesRemaining}', to_jsonb(v_prev_remaining));
+          if v_prev_remaining <= 0 then
+            v_save.incubator := jsonb_set(v_save.incubator, '{finishedBySessionMinutes}', to_jsonb(v_prev_minutes));
+            v_save.incubator := jsonb_set(v_save.incubator, '{finishedByDuo}', to_jsonb(false));
+          end if;
+        else
+          v_save.gold := v_save.gold + 25;
+        end if;
+        update public.profiles
+        set total_focus_minutes = total_focus_minutes + v_prev_minutes,
+            total_sessions_completed = total_sessions_completed + 1
+        where id = v_save.user_id;
+        v_auto_credited := true;
+      end if;
+    end if;
+  end if;
+
   -- Friends can read game_saves, so the Duo session id is never stored there: completion
   -- finds the caller's duo_focus row by its start time instead.
   v_save.active_focus := jsonb_build_object(
@@ -903,7 +939,9 @@ begin
   return jsonb_build_object(
     'started_at', v_save.active_focus -> 'startedAt',
     'minutes', p_minutes,
-    'duo', v_duo_registered
+    'duo', v_duo_registered,
+    'auto_credited_previous', v_auto_credited,
+    'save', case when v_auto_credited then to_jsonb(v_save) else null end
   );
 end;
 $$;
@@ -988,9 +1026,12 @@ begin
   v_save.active_focus := null;
 
   if v_save.incubator is not null
-     and coalesce((v_save.incubator ->> 'minutesRemaining')::integer, 0) > 0 then
+     and coalesce((v_save.incubator ->> 'minutesRemaining')::numeric, 0) > 0 then
     v_egg_tier := v_save.incubator ->> 'eggTier';
-    v_remaining := greatest(0, (v_save.incubator ->> 'minutesRemaining')::integer - v_minutes);
+    v_remaining := greatest(
+      0,
+      floor((v_save.incubator ->> 'minutesRemaining')::numeric)::integer - v_minutes
+    );
     v_save.incubator := jsonb_set(v_save.incubator, '{minutesRemaining}', to_jsonb(v_remaining));
     v_egg_ready := v_remaining <= 0;
     if v_egg_ready then
@@ -1171,7 +1212,7 @@ begin
   if v_save.incubator is null then
     raise exception 'No egg in the incubator' using errcode = 'P0001';
   end if;
-  if coalesce((v_save.incubator ->> 'minutesRemaining')::integer, 0) > 0 then
+  if coalesce((v_save.incubator ->> 'minutesRemaining')::numeric, 0) > 0 then
     raise exception 'Egg is not ready to hatch yet' using errcode = 'P0001';
   end if;
 

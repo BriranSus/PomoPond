@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { CONDITIONAL_WEIGHT, SHINY_RATE } from '../utils/gacha';
 import { EGG_TIERS, SUB_RARITY_WEIGHTS } from './eggs';
+import { LATEST_PATCH, PATCH_LOG } from './patchLog';
 import { FISH_SPECIES } from './species';
 
 /**
@@ -97,5 +98,13 @@ describe('server catalog matches client data', () => {
 
   it('star multipliers match', () => {
     expect(schema).toContain('case p_stars when 3 then 6.5 when 2 then 2.5 else 1.0 end');
+  });
+
+  it('patch log latest version matches package.json', () => {
+    const pkg = JSON.parse(
+      readFileSync(fileURLToPath(new URL('../../package.json', import.meta.url)), 'utf8')
+    ) as { version: string };
+    expect(PATCH_LOG.length).toBeGreaterThan(0);
+    expect(LATEST_PATCH.version).toBe(pkg.version);
   });
 });
