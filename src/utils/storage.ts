@@ -1,5 +1,5 @@
 import { FISH_SPECIES } from '../data/species';
-import { FishdexEntry, GameState, TimerPersistedState } from '../types';
+import { FishdexEntry, GameState, GAMING_PRESETS, GamingMinutes, TimerPersistedState } from '../types';
 
 export const TIMER_STATE_KEY = 'pomopond_timer_state_v1';
 export const PREFS_KEY = 'pomopond_prefs_v1';
@@ -69,6 +69,7 @@ export function createInitialTimerState(): TimerPersistedState {
   return {
     mode: 'focus',
     presetMinutes: defaultMinutes,
+    gamingMinutes: 60,
     completedFocusInCycle: 0,
     status: 'idle',
     endTime: null,
@@ -85,15 +86,18 @@ export function loadTimerState(): TimerPersistedState {
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<TimerPersistedState>;
     const mode =
-      parsed.mode === 'shortBreak' || parsed.mode === 'longBreak'
+      parsed.mode === 'shortBreak' || parsed.mode === 'longBreak' || parsed.mode === 'gaming'
         ? parsed.mode
         : 'focus';
     const preset: 15 | 25 | 50 =
       parsed.presetMinutes === 15 || parsed.presetMinutes === 50
         ? parsed.presetMinutes
         : 25;
+    const gamingMinutes: GamingMinutes = GAMING_PRESETS.includes(parsed.gamingMinutes as GamingMinutes)
+      ? (parsed.gamingMinutes as GamingMinutes)
+      : 60;
     const defaultDurationMinutes =
-      mode === 'shortBreak' ? 5 : mode === 'longBreak' ? 15 : preset;
+      mode === 'shortBreak' ? 5 : mode === 'longBreak' ? 15 : mode === 'gaming' ? gamingMinutes : preset;
     const completedFocusInCycle =
       typeof parsed.completedFocusInCycle === 'number' &&
       parsed.completedFocusInCycle >= 0 &&
@@ -104,6 +108,7 @@ export function loadTimerState(): TimerPersistedState {
     return {
       mode,
       presetMinutes: preset,
+      gamingMinutes,
       completedFocusInCycle,
       status:
         parsed.status === 'running' || parsed.status === 'paused'
@@ -124,6 +129,8 @@ export function loadTimerState(): TimerPersistedState {
           ? parsed.sessionCreditMinutes
           : mode === 'focus'
           ? preset
+          : mode === 'gaming'
+          ? gamingMinutes
           : 0,
     };
   } catch {

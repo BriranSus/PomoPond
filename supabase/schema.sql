@@ -2,7 +2,11 @@
 -- PomoPond Beta 0.3.0-B — Supabase Schema, RLS, Storage & Server-Authoritative RPCs
 --
 -- Run this entire script in the Supabase SQL Editor. It is idempotent and safe
--- to re-run, and it upgrades an existing v1.1 / v1.2 / v1.2.1 / 0.3.0-A database in place:
+-- to re-run, and it upgrades an existing v1.1 / v1.2 / v1.2.1 / 0.3.0-A / 0.3.0-B database
+-- in place:
+--   * Gaming Timer update: start_gaming_session (45 / 60 / 90 / 120 min) shares the single
+--     active session slot with focus sessions, so their rewards never stack; three gaming
+--     conditional fish (Joystick Tetra, Raid Manta, Final Boss Leviathan; catalog now 33).
 --   * Beta 0.3.0-B: accepted friends can read (never write) each other's game_saves to
 --     visit their tank; private Realtime rooms "tank:<host user id>" restricted to the
 --     host and their accepted friends; Duo Timer sessions verified server-side; the
@@ -210,12 +214,15 @@ insert into public.fish_species (id, rarity, sub_rarity, base_gold_per_hour, con
   ('sunbeam-angelfish',    'rare',      'conditional', 220,  'midday'),
   ('turbo-triggerfish',    'rare',      'conditional', 270,  'spin-tempo'),
   ('silent-monkfish',      'rare',      'conditional', 310,  'silence'),
+  ('joystick-tetra',       'rare',      'conditional', 290,  'game-on'),
   ('abyssal-nautilus',     'epic',      'conditional', 850,  'long-dive'),
   ('harmony-ray',          'epic',      'conditional', 1000, 'friend-sync'),
   ('solstice-jelly',       'epic',      'conditional', 1180, 'mirror-date'),
+  ('raid-manta',           'epic',      'conditional', 1100, 'weekend-raid'),
   ('eclipse-koi',          'legendary', 'conditional', 3800, 'twilight'),
   ('hyperdrive-leviathan', 'legendary', 'conditional', 4600, 'hyperdrive'),
-  ('covenant-dragon',      'legendary', 'conditional', 5400, 'duo-vigil')
+  ('covenant-dragon',      'legendary', 'conditional', 5400, 'duo-vigil'),
+  ('final-boss-leviathan', 'legendary', 'conditional', 5000, 'final-boss')
 on conflict (id) do update
   set rarity = excluded.rarity,
       sub_rarity = excluded.sub_rarity,
@@ -676,8 +683,16 @@ create table if not exists pomopond_internal.dev_testers (
 );
 revoke all on pomopond_internal.dev_testers from public, anon, authenticated;
 
--- The 15 hatch conditions (mirror of isConditionMet in src/utils/gacha.ts).
--- p_local is the hatch moment in the player's own time zone.
+-- The 18 hatch conditions (mirror of isConditionMet in src/utils/gacha.ts).
+-- p_local is the hatch moment in the player's own time zone. p_session_minutes is the focus
+-- session that finished the egg (0 if a gaming session did), p_gaming_minutes the gaming
+-- session that finished it (0 if a focus session did).
+-- Gaming Timer update: p_gaming_minutes added, so the 8-argument version is dropped first (an overload with
+-- a defaulted 9th argument would make every 8-argument call ambiguous).
+drop function if exists pomopond_internal.hatch_condition_met(
+  text, timestamp, integer, text, boolean, boolean, boolean, boolean
+);
+
 create or replace function pomopond_internal.hatch_condition_met(
   p_condition text,
   p_local timestamp,
@@ -686,7 +701,8 @@ create or replace function pomopond_internal.hatch_condition_met(
   p_silent boolean,
   p_friend boolean,
   p_synced boolean,
-  p_duo boolean
+  p_duo boolean,
+  p_gaming_minutes integer default 0
 )
 returns boolean
 language plpgsql
@@ -702,12 +718,15 @@ declare
   v_dance text := case when coalesce(p_silent, false) then 'normal' else coalesce(p_dance, 'normal') end;
   v_long boolean := coalesce(p_session_minutes, 0) >= 50;
   v_night boolean := v_hour >= 20 or v_hour < 4;
+  v_weekend boolean := v_dow in (0, 6);
+  v_midnight boolean := v_hour >= 22 or v_hour < 4;
+  v_gaming integer := coalesce(p_gaming_minutes, 0);
 begin
   return case p_condition
     when 'dawn'           then v_hour >= 5 and v_hour < 8
-    when 'weekend'        then v_dow in (0, 6)
+    when 'weekend'        then v_weekend
     when 'bounce-tempo'   then v_dance = 'bounce'
-    when 'midnight'       then v_hour >= 22 or v_hour < 4
+    when 'midnight'       then v_midnight
     when 'friend-in-tank' then coalesce(p_friend, false)
     when 'calendar-turn'  then v_day in (1, 15) or v_last_day
     when 'midday'         then v_hour >= 12 and v_hour < 14
@@ -719,6 +738,9 @@ begin
     when 'twilight'       then (v_hour >= 17 and v_hour < 19) or (v_long and v_night)
     when 'hyperdrive'     then v_long and v_dance = 'spin'
     when 'duo-vigil'      then coalesce(p_friend, false) and coalesce(p_duo, false)
+    when 'game-on'        then v_gaming >= 45
+    when 'weekend-raid'   then v_gaming >= 90 and v_weekend
+    when 'final-boss'     then v_gaming >= 120 and v_weekend and v_midnight
     else false
   end;
 end;
@@ -908,8 +930,42 @@ begin
 end;
 $$;
 
--- Credits a finished focus session. Requires a matching start_focus_session call
--- at least (minutes - 1) minutes earlier. Returns ok=false (no exception) for the
+-- Gaming Timer. Registers the server-side start of a gaming session (45 / 60 / 90 /
+-- 120 min). It uses the same single active_focus slot as focus sessions, so a gaming and a
+-- focus session can never run (or be credited) at the same time; starting one replaces the
+-- other. complete_focus_session credits it like a focus session (incubation / +25 Gold) and
+-- records it for the gaming hatch conditions, but not in the focus statistics.
+create or replace function public.start_gaming_session(p_minutes integer)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_save public.game_saves;
+begin
+  if p_minutes is null or p_minutes not in (45, 60, 90, 120) then
+    raise exception 'Invalid gaming duration' using errcode = 'P0001';
+  end if;
+
+  v_save := pomopond_internal.lock_save();
+  v_save.active_focus := jsonb_build_object(
+    'startedAt', to_jsonb(now()),
+    'minutes', p_minutes,
+    'kind', 'gaming'
+  );
+  v_save := pomopond_internal.write_save(v_save);
+
+  return jsonb_build_object(
+    'started_at', v_save.active_focus -> 'startedAt',
+    'minutes', p_minutes,
+    'kind', 'gaming'
+  );
+end;
+$$;
+
+-- Credits a finished focus or gaming session. Requires a matching start_focus_session /
+-- start_gaming_session call at least (minutes - 1) minutes earlier. Returns ok=false (no exception) for the
 -- recoverable cases so the client can show a friendly message or retry.
 create or replace function public.complete_focus_session()
 returns jsonb
@@ -930,6 +986,7 @@ declare
   v_remaining integer;
   v_duo pomopond_internal.duo_focus;
   v_duo_verified boolean := false;
+  v_gaming boolean;
 begin
   v_save := pomopond_internal.lock_save();
 
@@ -939,6 +996,7 @@ begin
 
   v_minutes := (v_save.active_focus ->> 'minutes')::integer;
   v_started := (v_save.active_focus ->> 'startedAt')::timestamptz;
+  v_gaming := coalesce(v_save.active_focus ->> 'kind', 'focus') = 'gaming';
   v_elapsed := extract(epoch from (now() - v_started));
   -- 60s tolerance absorbs network latency between the client timer and the RPCs
   v_required := v_minutes * 60 - 60;
@@ -994,9 +1052,13 @@ begin
     v_save.incubator := jsonb_set(v_save.incubator, '{minutesRemaining}', to_jsonb(v_remaining));
     v_egg_ready := v_remaining <= 0;
     if v_egg_ready then
-      -- Hatch conditions (e.g. Abyssal Nautilus, Covenant Dragon) look at the session that
-      -- finished the egg
-      v_save.incubator := jsonb_set(v_save.incubator, '{finishedBySessionMinutes}', to_jsonb(v_minutes));
+      -- Hatch conditions (e.g. Abyssal Nautilus, Covenant Dragon, Joystick Tetra) look at the
+      -- session that finished the egg. Focus and gaming sessions are recorded separately, so
+      -- a long gaming session never counts as a long focus dive (and vice versa).
+      v_save.incubator := jsonb_set(v_save.incubator, '{finishedBySessionMinutes}',
+        to_jsonb(case when v_gaming then 0 else v_minutes end));
+      v_save.incubator := jsonb_set(v_save.incubator, '{finishedByGamingMinutes}',
+        to_jsonb(case when v_gaming then v_minutes else 0 end));
       v_save.incubator := jsonb_set(v_save.incubator, '{finishedByDuo}', to_jsonb(v_duo_verified));
     end if;
   else
@@ -1006,11 +1068,16 @@ begin
 
   v_save := pomopond_internal.write_save(v_save);
 
-  update public.profiles
-  set total_focus_minutes = total_focus_minutes + v_minutes,
-      total_sessions_completed = total_sessions_completed + 1
-  where id = v_save.user_id
-  returning * into v_profile;
+  -- Focus statistics count focus sessions only
+  if v_gaming then
+    select * into v_profile from public.profiles where id = v_save.user_id;
+  else
+    update public.profiles
+    set total_focus_minutes = total_focus_minutes + v_minutes,
+        total_sessions_completed = total_sessions_completed + 1
+    where id = v_save.user_id
+    returning * into v_profile;
+  end if;
 
   return jsonb_build_object(
     'ok', true,
@@ -1021,7 +1088,8 @@ begin
     'egg_ready', v_egg_ready,
     'egg_tier', v_egg_tier,
     'minutes_remaining', v_remaining,
-    'duo_verified', v_duo_verified
+    'duo_verified', v_duo_verified,
+    'kind', case when v_gaming then 'gaming' else 'focus' end
   );
 end;
 $$;
@@ -1149,6 +1217,7 @@ declare
   v_synced boolean;
   v_duo boolean;
   v_session_minutes integer;
+  v_gaming_minutes integer;
   v_eligible text[];
   v_eligible_count integer;
   v_roll numeric;
@@ -1234,6 +1303,7 @@ begin
   v_duo := coalesce((v_save.incubator ->> 'finishedByDuo')::boolean, false);
 
   v_session_minutes := coalesce((v_save.incubator ->> 'finishedBySessionMinutes')::integer, 0);
+  v_gaming_minutes := coalesce((v_save.incubator ->> 'finishedByGamingMinutes')::integer, 0);
 
   -- 1. Rarity -------------------------------------------------------------------
   v_roll := random() * (v_egg.p_common + v_egg.p_uncommon + v_egg.p_rare + v_egg.p_epic + v_egg.p_legendary);
@@ -1255,7 +1325,8 @@ begin
   where fs.rarity = v_rarity
     and fs.sub_rarity = 'conditional'
     and pomopond_internal.hatch_condition_met(
-      fs.condition_id, v_local, v_session_minutes, v_dance, v_silent, v_friend, v_synced, v_duo
+      fs.condition_id, v_local, v_session_minutes, v_dance, v_silent, v_friend, v_synced, v_duo,
+      v_gaming_minutes
     );
   v_eligible_count := coalesce(array_length(v_eligible, 1), 0);
 
@@ -1545,6 +1616,7 @@ revoke all on function public.ensure_user_rows() from public, anon;
 revoke all on function public.collect_offline_gold(numeric) from public, anon;
 revoke all on function public.buy_egg(text) from public, anon;
 revoke all on function public.start_focus_session(integer, jsonb) from public, anon;
+revoke all on function public.start_gaming_session(integer) from public, anon;
 revoke all on function public.complete_focus_session() from public, anon;
 revoke all on function public.hatch_egg(jsonb) from public, anon;
 revoke all on function public.toggle_fish_in_tank(text) from public, anon;
@@ -1559,6 +1631,7 @@ grant execute on function public.ensure_user_rows() to authenticated;
 grant execute on function public.collect_offline_gold(numeric) to authenticated;
 grant execute on function public.buy_egg(text) to authenticated;
 grant execute on function public.start_focus_session(integer, jsonb) to authenticated;
+grant execute on function public.start_gaming_session(integer) to authenticated;
 grant execute on function public.complete_focus_session() to authenticated;
 grant execute on function public.hatch_egg(jsonb) to authenticated;
 grant execute on function public.toggle_fish_in_tank(text) to authenticated;

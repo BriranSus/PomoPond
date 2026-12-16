@@ -1,9 +1,12 @@
 import React, { useEffect } from 'react';
 import { AlertCircle, LogIn, LogOut, UserPlus } from 'lucide-react';
+import { APP_VERSION, PATCH_NOTES } from '../data/patchNotes';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { UserProfile } from '../types';
 import { AuthModalMode } from './AuthModal';
 import { UserAvatar } from './UserAvatar';
+
+const LATEST_PATCH_NOTE = PATCH_NOTES[0];
 
 interface TitleScreenProps {
   isAuthenticated: boolean;
@@ -154,7 +157,13 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         </div>
 
         <div className="mt-6 space-y-1.5 text-[10px] text-slate-500">
-          <div>Beta v0.3.0-B · Visit Friends&apos; Tanks, Duo Timer &amp; Listen Along</div>
+          {/* Version + headline come from package.json and the newest patch note */}
+          <div>
+            Beta v{APP_VERSION}
+            {LATEST_PATCH_NOTE?.version === APP_VERSION && LATEST_PATCH_NOTE.title
+              ? ` · ${LATEST_PATCH_NOTE.title}`
+              : ''}
+          </div>
           <div className="flex items-center justify-center gap-3 text-slate-400">
             <a
               href={`${import.meta.env.BASE_URL}privacy.html`}

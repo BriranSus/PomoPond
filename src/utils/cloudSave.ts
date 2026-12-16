@@ -3,6 +3,7 @@ import { normalizeMusicPreferences } from '../audio/musicPreferences';
 import { supabase } from '../lib/supabase';
 import {
   GameState,
+  GamingMinutes,
   IncubatorState,
   MusicPreferences,
   OwnedFish,
@@ -338,6 +339,16 @@ export function startFocusSessionRpc(minutes: 15 | 25 | 50, duo?: DuoSessionRef)
   );
 }
 
+/**
+ * Registers a Gaming Timer session (45 / 60 / 90 / 120 min). It takes the same server slot as
+ * a focus session, so the two never run (or get rewarded) at the same time.
+ */
+export function startGamingSessionRpc(minutes: GamingMinutes) {
+  return callRpc<{ started_at: string; minutes: number; kind: 'gaming' }>('start_gaming_session', {
+    p_minutes: minutes,
+  });
+}
+
 export type FocusCompletionResult =
   | {
       ok: true;
@@ -350,6 +361,8 @@ export type FocusCompletionResult =
       minutesRemaining: number | null;
       /** The session was a Duo Timer session verified with a friend */
       duoVerified: boolean;
+      /** What the server credited: a focus or a gaming session */
+      kind: 'focus' | 'gaming';
     }
   | { ok: false; reason: 'no_active_session' | 'too_early' | 'error'; retryAfterSeconds?: number; error?: string };
 
@@ -365,6 +378,7 @@ interface CompleteFocusResponse {
   egg_tier?: Rarity | null;
   minutes_remaining?: number | null;
   duo_verified?: boolean;
+  kind?: 'focus' | 'gaming';
 }
 
 export async function completeFocusSessionRpc(): Promise<FocusCompletionResult> {
@@ -388,6 +402,7 @@ export async function completeFocusSessionRpc(): Promise<FocusCompletionResult> 
     eggTier: d.egg_tier ?? null,
     minutesRemaining: typeof d.minutes_remaining === 'number' ? d.minutes_remaining : null,
     duoVerified: d.duo_verified === true,
+    kind: d.kind === 'gaming' ? 'gaming' : 'focus',
   };
 }
 

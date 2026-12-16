@@ -203,6 +203,9 @@ export const PlaylistLibraryPanel: React.FC<PlaylistLibraryPanelProps> = ({
     const active = isActiveSource(selected);
     return (
       <div className="space-y-3">
+        {/* Sticky header: name, actions and the add-link box stay on top while the track list
+            scrolls (the negative margins span the drawer's padding so nothing shows through) */}
+        <div className="sticky top-0 z-10 -mx-3.5 -mt-1 px-3.5 pt-1 pb-2.5 space-y-2 bg-[#081720] border-b border-white/[0.06] shadow-[0_8px_12px_-10px_rgba(0,0,0,0.7)]">
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -330,6 +333,7 @@ export const PlaylistLibraryPanel: React.FC<PlaylistLibraryPanelProps> = ({
           </div>
           {addError && <div className="text-[10px] text-rose-300">{addError}</div>}
         </form>
+        </div>
 
         {selected.tracks.length === 0 ? (
           <div className="rounded-xl bg-white/[0.03] border border-dashed border-white/[0.1] px-3 py-5 text-center text-[11px] text-slate-400">

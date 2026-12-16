@@ -8,12 +8,13 @@ import { DanceMode, FishSpecies, HatchConditionId, Rarity } from '../types';
  * rewards stay cheat-resistant. This module is the client-side mirror of those rules:
  *  - it builds the HatchContext that is sent to the server,
  *  - it lets the UI show which conditions are active right now (dev tools),
- *  - and its unit tests pin down every boundary of the 15 conditions.
+ *  - and its unit tests pin down every boundary of the 18 conditions.
  * The SQL function `pomopond_internal.hatch_condition_met` implements the same table.
  */
 export interface HatchContext {
   now: Date; // local date/time (hour, dayOfWeek, date, month, isLastDayOfMonth)
-  lastSessionMinutes: number; // duration of the Pomodoro session that finished the egg
+  lastSessionMinutes: number; // duration of the focus session that finished the egg (0 if gaming did)
+  lastGamingMinutes: number; // duration of the gaming session that finished the egg (0 if focus did)
   danceMode: 'normal' | 'bounce' | 'spin'; // current music BPM tier (YouTube, or the OST's Lorelei)
   isAudioMutedOrPaused: boolean; // true if no music is actively playing or audio is muted
   hasFriendInTank: boolean; // 0.3.0-B: an accepted friend shares your live tank room (Realtime Presence)
@@ -34,6 +35,9 @@ export const BASE_SUB_RARITY_WEIGHTS = { standard: 70, variant: 25, 'rare-in-tie
 export const CONDITIONAL_WEIGHT = 30;
 
 export const LONG_SESSION_MINUTES = 50;
+
+/** Gaming session lengths the three gaming fish need (rare / epic / legendary). */
+export const GAMING_CONDITION_MINUTES = { 'game-on': 45, 'weekend-raid': 90, 'final-boss': 120 } as const;
 
 /** Local-time facts the conditions depend on. */
 export interface LocalTimeParts {
@@ -56,7 +60,7 @@ export function getLocalTimeParts(now: Date): LocalTimeParts {
 }
 
 /**
- * Single source of truth for the 15 conditions on the client.
+ * Single source of truth for the 18 conditions on the client.
  * Keep in sync with `pomopond_internal.hatch_condition_met` in supabase/schema.sql.
  */
 export function isConditionMet(condition: HatchConditionId, ctx: HatchContext): boolean {
@@ -65,16 +69,19 @@ export function isConditionMet(condition: HatchConditionId, ctx: HatchContext): 
   const dance: DanceMode = ctx.isAudioMutedOrPaused ? 'normal' : ctx.danceMode;
   const longSession = ctx.lastSessionMinutes >= LONG_SESSION_MINUTES;
   const night = t.hour >= 20 || t.hour < 4;
+  const weekend = t.dayOfWeek === 0 || t.dayOfWeek === 6;
+  const midnight = t.hour >= 22 || t.hour < 4;
+  const gaming = ctx.lastGamingMinutes;
 
   switch (condition) {
     case 'dawn':
       return t.hour >= 5 && t.hour < 8;
     case 'weekend':
-      return t.dayOfWeek === 0 || t.dayOfWeek === 6;
+      return weekend;
     case 'bounce-tempo':
       return dance === 'bounce';
     case 'midnight':
-      return t.hour >= 22 || t.hour < 4;
+      return midnight;
     case 'friend-in-tank':
       return ctx.hasFriendInTank;
     case 'calendar-turn':
@@ -97,6 +104,12 @@ export function isConditionMet(condition: HatchConditionId, ctx: HatchContext): 
       return longSession && dance === 'spin';
     case 'duo-vigil':
       return ctx.hasFriendInTank && ctx.completedDuoSession;
+    case 'game-on':
+      return gaming >= GAMING_CONDITION_MINUTES['game-on'];
+    case 'weekend-raid':
+      return gaming >= GAMING_CONDITION_MINUTES['weekend-raid'] && weekend;
+    case 'final-boss':
+      return gaming >= GAMING_CONDITION_MINUTES['final-boss'] && weekend && midnight;
     default: {
       const exhaustive: never = condition;
       return exhaustive;
@@ -170,6 +183,7 @@ export function toServerHatchContext(
 export function buildHatchContext(input: {
   now?: Date;
   lastSessionMinutes?: number;
+  lastGamingMinutes?: number;
   danceMode: DanceMode;
   isAudioMutedOrPaused: boolean;
   hasFriendInTank?: boolean;
@@ -180,6 +194,7 @@ export function buildHatchContext(input: {
   return {
     now: input.now ?? new Date(),
     lastSessionMinutes: Math.max(0, input.lastSessionMinutes ?? 0),
+    lastGamingMinutes: Math.max(0, input.lastGamingMinutes ?? 0),
     danceMode: input.isAudioMutedOrPaused ? 'normal' : input.danceMode,
     isAudioMutedOrPaused: input.isAudioMutedOrPaused,
     hasFriendInTank,

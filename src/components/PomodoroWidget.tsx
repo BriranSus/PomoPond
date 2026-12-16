@@ -1,8 +1,11 @@
 import React from 'react';
 import {
   Bell,
+  BellOff,
   Coffee,
+  Droplet,
   Egg,
+  Gamepad2,
   Pause,
   Play,
   RotateCcw,
@@ -11,8 +14,13 @@ import {
   Users,
 } from 'lucide-react';
 import { EGG_BY_TIER } from '../data/eggs';
+import { SemicircleSlider } from './SemicircleSlider';
 import { SESSIONS_PER_LONG_BREAK } from '../hooks/useBackgroundPomodoro';
+import { DRINK_REMINDER_PRESETS, DrinkReminderController } from '../hooks/useDrinkReminder';
 import {
+  FocusMinutes,
+  GAMING_PRESETS,
+  GamingMinutes,
   IncubatorState,
   RARITY_META,
   TimerMode,
@@ -26,7 +34,8 @@ interface PomodoroWidgetProps {
   progressRatio: number;
   incubator: IncubatorState | null;
   notificationPermission: NotificationPermissionState;
-  onSelectPreset: (minutes: 15 | 25 | 50) => void;
+  onSelectPreset: (minutes: FocusMinutes) => void;
+  onSelectGamingPreset: (minutes: GamingMinutes) => void;
   onSelectMode: (mode: TimerMode) => void;
   onSkipBreak: () => void;
   onStart: () => void;
@@ -40,9 +49,11 @@ interface PomodoroWidgetProps {
    * duration presets then act on the shared Duo Timer.
    */
   duo?: { partnerNames: string } | null;
+  /** Repeating drink-water reminder; runs alongside either timer and never affects eggs */
+  drinkReminder: DrinkReminderController;
 }
 
-const PRESETS: Array<15 | 25 | 50> = [15, 25, 50];
+const PRESETS: FocusMinutes[] = [15, 25, 50];
 
 const MODE_TABS: Array<{ id: TimerMode; label: string }> = [
   { id: 'focus', label: 'Focus' },
@@ -64,6 +75,7 @@ export const PomodoroWidget: React.FC<PomodoroWidgetProps> = ({
   incubator,
   notificationPermission,
   onSelectPreset,
+  onSelectGamingPreset,
   onSelectMode,
   onSkipBreak,
   onStart,
@@ -73,12 +85,14 @@ export const PomodoroWidget: React.FC<PomodoroWidgetProps> = ({
   onOpenShop,
   onRequestNotifications,
   duo = null,
+  drinkReminder,
 }) => {
   const isRunning = timer.status === 'running';
   const isPaused = timer.status === 'paused';
   const isFocus = timer.mode === 'focus';
   const isShortBreak = timer.mode === 'shortBreak';
   const isLongBreak = timer.mode === 'longBreak';
+  const isGaming = timer.mode === 'gaming';
 
   const eggConfig = incubator ? EGG_BY_TIER[incubator.eggTier] : null;
   const eggMeta = incubator ? RARITY_META[incubator.eggTier] : null;
@@ -94,26 +108,36 @@ export const PomodoroWidget: React.FC<PomodoroWidgetProps> = ({
       )
     : 0;
 
-  const accentDot = isFocus
+  const accentDot = isGaming
+    ? 'bg-violet-400'
+    : isFocus
     ? 'bg-teal-400'
     : isShortBreak
     ? 'bg-emerald-400'
     : 'bg-sky-400';
 
-  const progressBarClass = isFocus
+  const progressBarClass = isGaming
+    ? 'from-violet-400/80 to-fuchsia-400/80'
+    : isFocus
     ? 'from-teal-400/80 to-sky-400/80'
     : isShortBreak
     ? 'from-emerald-400/80 to-teal-300/80'
     : 'from-sky-400/80 to-indigo-400/80';
 
-  const startBtnClass = isFocus
+  const startBtnClass = isGaming
+    ? 'bg-violet-500/20 hover:bg-violet-500/30 border-violet-400/30 text-violet-100'
+    : isFocus
     ? 'bg-teal-500/20 hover:bg-teal-500/30 border-teal-400/30 text-teal-100'
     : isShortBreak
     ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/30 text-emerald-100'
     : 'bg-sky-500/20 hover:bg-sky-500/30 border-sky-400/30 text-sky-100';
 
   const isDuo = Boolean(duo) && isFocus;
-  const startLabel = isPaused
+  const startLabel = isGaming
+    ? isPaused
+      ? 'Resume Gaming'
+      : 'Start Gaming'
+    : isPaused
     ? isFocus
       ? isDuo
         ? 'Resume Duo Focus'
@@ -127,9 +151,56 @@ export const PomodoroWidget: React.FC<PomodoroWidgetProps> = ({
     ? 'Start 5m Break'
     : 'Start 15m Break';
 
+  const countdown = (
+    <div className="text-[44px] leading-none font-light tracking-tight text-slate-50 tabular-nums font-mono">
+      {formatCountdown(displayRemainingMs)}
+    </div>
+  );
+
   return (
     <aside className="w-full max-w-[336px] rounded-2xl bg-[#091820]/78 backdrop-blur-xl border border-white/[0.08] shadow-2xl shadow-black/40 p-4 text-slate-100">
+      {/* Timer kind: Pomodoro (focus + breaks) or Gaming. One runs at a time: they share the
+          server's session slot, so their incubation never stacks. */}
+      <div
+        role="tablist"
+        aria-label="Timer type"
+        className="grid grid-cols-2 gap-1 rounded-xl bg-white/[0.04] p-1 border border-white/[0.06] mb-2"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={!isGaming}
+          disabled={isRunning && isGaming}
+          onClick={() => {
+            if (isGaming) onSelectMode('focus');
+          }}
+          className={`flex items-center justify-center gap-1.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer disabled:cursor-not-allowed ${
+            !isGaming ? 'bg-teal-400/20 text-teal-100' : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Egg className="w-3 h-3" aria-hidden="true" />
+          Pomodoro
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={isGaming}
+          disabled={isRunning && !isGaming}
+          title={isRunning && !isGaming ? 'Finish or pause the Pomodoro first' : undefined}
+          onClick={() => {
+            if (!isGaming) onSelectMode('gaming');
+          }}
+          className={`flex items-center justify-center gap-1.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${
+            isGaming ? 'bg-violet-400/20 text-violet-100' : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Gamepad2 className="w-3 h-3" aria-hidden="true" />
+          Gaming
+        </button>
+      </div>
+
       {/* Mode Switcher: Focus / Break 5m / Long 15m */}
+      {!isGaming && (
       <div className="grid grid-cols-3 gap-1 rounded-xl bg-white/[0.04] p-1 border border-white/[0.06] mb-3">
         {MODE_TABS.map((tab) => {
           const active = timer.mode === tab.id;
@@ -154,8 +225,9 @@ export const PomodoroWidget: React.FC<PomodoroWidgetProps> = ({
           );
         })}
       </div>
+      )}
 
-      {/* Status Row + Duration Presets (Focus) or Break Pill */}
+      {/* Status Row + Duration Presets (Focus / Gaming) or Break Pill */}
       <div className="flex items-center justify-between gap-2 mb-2.5">
         <div className="flex items-center gap-2">
           <span
@@ -168,7 +240,13 @@ export const PomodoroWidget: React.FC<PomodoroWidgetProps> = ({
             }`}
           />
           <span className="text-[11px] font-medium tracking-wide text-slate-300 uppercase">
-            {isRunning
+            {isGaming
+              ? isRunning
+                ? 'Gaming'
+                : isPaused
+                ? 'Paused'
+                : 'Ready to Game'
+              : isRunning
               ? isFocus
                 ? 'Focusing'
                 : isShortBreak
@@ -184,27 +262,10 @@ export const PomodoroWidget: React.FC<PomodoroWidgetProps> = ({
           </span>
         </div>
 
-        {isFocus ? (
-          <div className="flex items-center rounded-lg bg-white/[0.04] p-0.5 border border-white/[0.06]">
-            {PRESETS.map((mins) => {
-              const active = timer.presetMinutes === mins;
-              return (
-                <button
-                  key={mins}
-                  type="button"
-                  onClick={() => onSelectPreset(mins)}
-                  disabled={isRunning}
-                  className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer disabled:cursor-not-allowed ${
-                    active
-                      ? 'bg-teal-400/20 text-teal-200'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {mins}m
-                </button>
-              );
-            })}
-          </div>
+        {isGaming || isFocus ? (
+          <span className="text-[10px] text-slate-500">
+            {isRunning ? 'Locked while running' : 'Drag to set the length'}
+          </span>
         ) : (
           <div className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.06] text-[11px] text-slate-300">
             <Coffee className="w-3 h-3 text-emerald-300/80" />
@@ -223,13 +284,44 @@ export const PomodoroWidget: React.FC<PomodoroWidgetProps> = ({
         </div>
       )}
 
-      {/* Main countdown display */}
+      {/* Main countdown display. Focus / Gaming: inside a half-circle slider whose stops are
+          the timer presets (locked while the timer runs) */}
       <div className="py-2 text-center">
-        <div className="text-[44px] leading-none font-light tracking-tight text-slate-50 tabular-nums font-mono">
-          {formatCountdown(displayRemainingMs)}
-        </div>
+        {isGaming ? (
+          <SemicircleSlider
+            values={GAMING_PRESETS}
+            value={timer.gamingMinutes}
+            onChange={onSelectGamingPreset}
+            disabled={isRunning}
+            accent="#a78bfa"
+            label="Gaming session length"
+          >
+            {countdown}
+          </SemicircleSlider>
+        ) : isFocus ? (
+          <SemicircleSlider
+            values={PRESETS}
+            value={timer.presetMinutes}
+            onChange={onSelectPreset}
+            disabled={isRunning}
+            accent="#2dd4bf"
+            label="Focus session length"
+          >
+            {countdown}
+          </SemicircleSlider>
+        ) : (
+          countdown
+        )}
         <div className="mt-1.5 text-[11px] text-slate-400">
-          {isRunning
+          {isGaming
+            ? isRunning
+              ? 'Runs in background while you play'
+              : `Completing awards ${
+                  incubator && !isReadyToHatch
+                    ? `-${timer.gamingMinutes}m incubation`
+                    : '+25 Gold bonus'
+                }`
+            : isRunning
             ? isDuo
               ? 'Everyone in the room finishes together'
               : 'Runs in background while you work'
@@ -246,6 +338,7 @@ export const PomodoroWidget: React.FC<PomodoroWidgetProps> = ({
       </div>
 
       {/* 4-Session Pomodoro Cycle Indicator */}
+      {!isGaming && (
       <div className="flex items-center justify-between px-1 mt-1 mb-2 text-[10px] text-slate-400">
         <span>Cycle progress</span>
         <div className="flex items-center gap-1.5">
@@ -269,6 +362,7 @@ export const PomodoroWidget: React.FC<PomodoroWidgetProps> = ({
           </span>
         </div>
       </div>
+      )}
 
       {/* Slim progress bar */}
       <div className="w-full h-1 rounded-full bg-white/[0.07] overflow-hidden mb-3">
@@ -300,7 +394,7 @@ export const PomodoroWidget: React.FC<PomodoroWidgetProps> = ({
           </button>
         )}
 
-        {!isFocus && (
+        {(isShortBreak || isLongBreak) && (
           <button
             type="button"
             onClick={onSkipBreak}
@@ -332,6 +426,62 @@ export const PomodoroWidget: React.FC<PomodoroWidgetProps> = ({
           Enable Windows notification on completion
         </button>
       )}
+
+      {/* Drink reminder: runs alongside the Pomodoro or Gaming Timer, no effect on eggs */}
+      <div className="mt-3 p-2.5 rounded-xl bg-sky-400/[0.05] border border-sky-300/15">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Droplet className="w-3.5 h-3.5 text-sky-300 shrink-0" aria-hidden="true" />
+            <span className="text-[11px] font-medium text-slate-200">Drink reminder</span>
+            {drinkReminder.active && (
+              <span className="text-[10px] text-sky-200/80 tabular-nums truncate">
+                · next in {formatCountdown(drinkReminder.remainingMs)}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={drinkReminder.active ? drinkReminder.stop : drinkReminder.start}
+            aria-pressed={drinkReminder.active}
+            className={`shrink-0 flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
+              drinkReminder.active
+                ? 'bg-white/[0.06] hover:bg-white/[0.1] border-white/[0.1] text-slate-200'
+                : 'bg-sky-500/15 hover:bg-sky-500/25 border-sky-400/30 text-sky-100'
+            }`}
+          >
+            {drinkReminder.active ? (
+              <>
+                <BellOff className="w-3 h-3" aria-hidden="true" />
+                Stop
+              </>
+            ) : (
+              <>
+                <Bell className="w-3 h-3" aria-hidden="true" />
+                Start
+              </>
+            )}
+          </button>
+        </div>
+        <div className="mt-2 flex items-center gap-1" role="group" aria-label="Remind me every">
+          <span className="text-[10px] text-slate-500 mr-0.5">Every</span>
+          {DRINK_REMINDER_PRESETS.map((mins) => {
+            const active = drinkReminder.intervalMinutes === mins;
+            return (
+              <button
+                key={mins}
+                type="button"
+                onClick={() => drinkReminder.selectInterval(mins)}
+                aria-pressed={active}
+                className={`flex-1 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                  active ? 'bg-sky-400/20 text-sky-100' : 'text-slate-400 hover:text-slate-200 bg-white/[0.03]'
+                }`}
+              >
+                {mins}m
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
       {/* Divider */}
       <div className="my-3.5 border-t border-white/[0.07]" />

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { TimerMode, TimerPersistedState } from '../types';
+import { FocusMinutes, GamingMinutes, TimerMode, TimerPersistedState } from '../types';
 import { loadTimerState, saveTimerState } from '../utils/storage';
 
 const MS_PER_MINUTE = 60_000;
@@ -8,10 +8,22 @@ export const SHORT_BREAK_MINUTES = 5;
 export const LONG_BREAK_MINUTES = 15;
 export const SESSIONS_PER_LONG_BREAK = 4;
 
-export function getModeMinutes(mode: TimerMode, presetMinutes: 15 | 25 | 50): number {
+export function getModeMinutes(
+  mode: TimerMode,
+  presetMinutes: FocusMinutes,
+  gamingMinutes: GamingMinutes = 60
+): number {
   if (mode === 'shortBreak') return SHORT_BREAK_MINUTES;
   if (mode === 'longBreak') return LONG_BREAK_MINUTES;
+  if (mode === 'gaming') return gamingMinutes;
   return presetMinutes;
+}
+
+/** Minutes a finished session of this mode credits to the incubator (0 for breaks). */
+function creditMinutesFor(state: Pick<TimerPersistedState, 'mode' | 'presetMinutes' | 'gamingMinutes'>): number {
+  if (state.mode === 'focus') return state.presetMinutes;
+  if (state.mode === 'gaming') return state.gamingMinutes;
+  return 0;
 }
 
 export function getDurationMs(minutes: number): number {
@@ -59,12 +71,18 @@ export function useBackgroundPomodoro({
     (completedState: TimerPersistedState, completedWhileAway: boolean) => {
       const completedMode = completedState.mode;
       const creditMinutes =
-        completedMode === 'focus' ? completedState.sessionCreditMinutes : 0;
+        completedMode === 'focus' || completedMode === 'gaming'
+          ? completedState.sessionCreditMinutes
+          : 0;
 
       let nextMode: TimerMode;
       let nextCycleCount: number;
 
-      if (completedMode === 'focus') {
+      if (completedMode === 'gaming') {
+        // Gaming sessions have no breaks and don't touch the Pomodoro cycle
+        nextMode = 'gaming';
+        nextCycleCount = completedState.completedFocusInCycle;
+      } else if (completedMode === 'focus') {
         const incremented =
           completedState.completedFocusInCycle >= SESSIONS_PER_LONG_BREAK
             ? 1
@@ -80,19 +98,23 @@ export function useBackgroundPomodoro({
         nextCycleCount = completedState.completedFocusInCycle;
       }
 
-      const nextMinutes = getModeMinutes(nextMode, completedState.presetMinutes);
+      const nextMinutes = getModeMinutes(
+        nextMode,
+        completedState.presetMinutes,
+        completedState.gamingMinutes
+      );
       const nextMs = getDurationMs(nextMinutes);
 
       const nextState: TimerPersistedState = {
         mode: nextMode,
         presetMinutes: completedState.presetMinutes,
+        gamingMinutes: completedState.gamingMinutes,
         completedFocusInCycle: nextCycleCount,
         status: 'idle',
         endTime: null,
         remainingMs: nextMs,
         sessionTotalMs: nextMs,
-        sessionCreditMinutes:
-          nextMode === 'focus' ? completedState.presetMinutes : 0,
+        sessionCreditMinutes: creditMinutesFor({ ...completedState, mode: nextMode }),
       };
 
       timerRef.current = nextState;
@@ -207,6 +229,8 @@ export function useBackgroundPomodoro({
         ? 'Break · '
         : timer.mode === 'longBreak'
         ? 'Long Break · '
+        : timer.mode === 'gaming'
+        ? 'Gaming · '
         : '';
 
     if (timer.status === 'running') {
@@ -221,7 +245,7 @@ export function useBackgroundPomodoro({
     }
   }, [timer.status, timer.mode, displayRemainingMs]);
 
-  const selectPreset = useCallback((minutes: 15 | 25 | 50) => {
+  const selectPreset = useCallback((minutes: FocusMinutes) => {
     workerRef.current?.postMessage({ type: 'STOP' });
     const durationMs = getDurationMs(minutes);
     setTimer((prev) => {
@@ -241,12 +265,33 @@ export function useBackgroundPomodoro({
     setDisplayRemainingMs(durationMs);
   }, []);
 
+  /** Picks a Gaming Timer duration (switches the timer to gaming mode). */
+  const selectGamingPreset = useCallback((minutes: GamingMinutes) => {
+    const current = timerRef.current;
+    if (current.status === 'running') return;
+    workerRef.current?.postMessage({ type: 'STOP' });
+    const durationMs = getDurationMs(minutes);
+    const next: TimerPersistedState = {
+      ...current,
+      mode: 'gaming',
+      gamingMinutes: minutes,
+      status: 'idle',
+      endTime: null,
+      remainingMs: durationMs,
+      sessionTotalMs: durationMs,
+      sessionCreditMinutes: minutes,
+    };
+    timerRef.current = next;
+    setTimer(next);
+    setDisplayRemainingMs(durationMs);
+  }, []);
+
   const selectMode = useCallback((mode: TimerMode) => {
     const current = timerRef.current;
     if (current.status === 'running') return;
     workerRef.current?.postMessage({ type: 'STOP' });
 
-    const mins = getModeMinutes(mode, current.presetMinutes);
+    const mins = getModeMinutes(mode, current.presetMinutes, current.gamingMinutes);
     const durationMs = getDurationMs(mins);
     const next: TimerPersistedState = {
       ...current,
@@ -255,7 +300,7 @@ export function useBackgroundPomodoro({
       endTime: null,
       remainingMs: durationMs,
       sessionTotalMs: durationMs,
-      sessionCreditMinutes: mode === 'focus' ? current.presetMinutes : 0,
+      sessionCreditMinutes: creditMinutesFor({ ...current, mode }),
     };
     timerRef.current = next;
     setTimer(next);
@@ -290,7 +335,7 @@ export function useBackgroundPomodoro({
     if (current.status === 'running') return;
 
     const isFresh = current.status === 'idle';
-    const modeMins = getModeMinutes(current.mode, current.presetMinutes);
+    const modeMins = getModeMinutes(current.mode, current.presetMinutes, current.gamingMinutes);
     const remainingMs = isFresh
       ? getDurationMs(modeMins)
       : Math.max(1000, current.remainingMs);
@@ -303,12 +348,7 @@ export function useBackgroundPomodoro({
       endTime,
       remainingMs,
       sessionTotalMs: totalMs,
-      sessionCreditMinutes:
-        current.mode === 'focus'
-          ? isFresh
-            ? current.presetMinutes
-            : current.sessionCreditMinutes
-          : 0,
+      sessionCreditMinutes: isFresh ? creditMinutesFor(current) : current.sessionCreditMinutes,
     };
 
     timerRef.current = next;
@@ -337,7 +377,7 @@ export function useBackgroundPomodoro({
   const reset = useCallback(() => {
     workerRef.current?.postMessage({ type: 'STOP' });
     const current = timerRef.current;
-    const mins = getModeMinutes(current.mode, current.presetMinutes);
+    const mins = getModeMinutes(current.mode, current.presetMinutes, current.gamingMinutes);
     const durationMs = getDurationMs(mins);
     const next: TimerPersistedState = {
       ...current,
@@ -345,8 +385,7 @@ export function useBackgroundPomodoro({
       endTime: null,
       remainingMs: durationMs,
       sessionTotalMs: durationMs,
-      sessionCreditMinutes:
-        current.mode === 'focus' ? current.presetMinutes : 0,
+      sessionCreditMinutes: creditMinutesFor(current),
     };
     timerRef.current = next;
     setTimer(next);
@@ -360,7 +399,7 @@ export function useBackgroundPomodoro({
   const syncExternalFocus = useCallback(
     (ext: {
       status: 'idle' | 'running' | 'paused';
-      presetMinutes: 15 | 25 | 50;
+      presetMinutes: FocusMinutes;
       endTime: number | null;
       remainingMs: number;
     }) => {
@@ -417,6 +456,7 @@ export function useBackgroundPomodoro({
     displayRemainingMs,
     progressRatio,
     selectPreset,
+    selectGamingPreset,
     selectMode,
     skipBreak,
     start,

@@ -22,7 +22,10 @@ export type HatchConditionId =
   | 'mirror-date'
   | 'twilight'
   | 'hyperdrive'
-  | 'duo-vigil';
+  | 'duo-vigil'
+  | 'game-on'
+  | 'weekend-raid'
+  | 'final-boss';
 
 export type StarRank = 1 | 2 | 3;
 
@@ -118,8 +121,10 @@ export interface IncubatorState {
   eggTier: Rarity;
   minutesRemaining: number;
   totalMinutes: number;
-  /** Length of the focus session that finished incubation (set by the server) */
+  /** Length of the focus session that finished incubation (set by the server; 0 if a gaming session did) */
   finishedBySessionMinutes?: number;
+  /** Length of the gaming session that finished incubation (set by the server; 0 if a focus session did) */
+  finishedByGamingMinutes?: number;
   /** True when that session was a Duo Timer session verified with a friend (set by the server) */
   finishedByDuo?: boolean;
 }
@@ -133,11 +138,18 @@ export interface GameState {
   fishdex: Record<string, FishdexEntry>;
 }
 
-export type TimerMode = 'focus' | 'shortBreak' | 'longBreak';
+export type TimerMode = 'focus' | 'shortBreak' | 'longBreak' | 'gaming';
+
+export type FocusMinutes = 15 | 25 | 50;
+/** Gaming Timer durations (the gaming session also incubates eggs, but never stacks with focus) */
+export type GamingMinutes = 45 | 60 | 90 | 120;
+export const GAMING_PRESETS: GamingMinutes[] = [45, 60, 90, 120];
 
 export interface TimerPersistedState {
   mode: TimerMode;
-  presetMinutes: 15 | 25 | 50;
+  presetMinutes: FocusMinutes;
+  /** Selected Gaming Timer duration */
+  gamingMinutes: GamingMinutes;
   /** Number of completed focus sessions in the current 4-session cycle (0..4) */
   completedFocusInCycle: number;
   status: 'idle' | 'running' | 'paused';
@@ -147,7 +159,7 @@ export interface TimerPersistedState {
   remainingMs: number;
   /** Total real duration in ms for the started session */
   sessionTotalMs: number;
-  /** Minutes credited to incubator upon focus completion (0 for breaks) */
+  /** Minutes credited to incubator upon focus / gaming completion (0 for breaks) */
   sessionCreditMinutes: number;
 }
 

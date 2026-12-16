@@ -10,11 +10,19 @@ Live: https://briransus.github.io/PomoPond/
 
 - **Pomodoro timer** — 15 / 25 / 50 min focus presets, 5 min short and 15 min long breaks,
   accurate in background tabs (Web Worker + absolute end time), Windows notifications.
-- **Aquarium game** — 5 egg tiers, 30 species (per rarity: 3 base sub-rarities + 3
-  conditional species), 3-star merge system, Fishdex with lore, 8-hour idle gold.
-- **Conditional fish** (Beta 0.3.0-A) — 15 species only join the hatch pool while a condition
-  is met (time of day, weekday, calendar date, the focus session that finished the egg, music
-  tempo or silence). Locked ones show a cryptic hint in the Fishdex.
+- **Gaming Timer** — 45 / 60 / 90 / 120 min gaming sessions that also incubate eggs. Only one
+  of Pomodoro / Gaming runs at a time (they share one server-side session slot), so their
+  incubation never stacks. Gaming sessions don't count in the focus statistics.
+- **Drink reminder** — a repeating reminder every 30 / 45 / 60 / 90 min that runs alongside
+  either timer (toast, chime and Windows notification); it never affects eggs or rewards.
+- **Aquarium game** — 5 egg tiers, 33 species (per rarity: 3 base sub-rarities + 3
+  conditional species, plus a gaming fish in Rare / Epic / Legendary), 3-star merge system,
+  Fishdex with lore, 8-hour idle gold.
+- **Conditional fish** (Beta 0.3.0-A) — 18 species only join the hatch pool while a condition
+  is met (time of day, weekday, calendar date, the focus or gaming session that finished the
+  egg, music tempo or silence). Locked ones show a cryptic hint in the Fishdex. The gaming
+  fish: Joystick Tetra (Rare, a 45+ min gaming session), Raid Manta (Epic, 90+ min on a
+  weekend) and Final Boss Leviathan (Legendary, 120 min on a weekend around midnight).
 - **Shiny fish** — independent 1/512 cosmetic roll on every hatch (same Gold/hr), alternate
   palette with an iridescent shimmer, Normal/Shiny toggle in the Fishdex; merges keep Shiny.
 - **Fish avatars** — every discovered species (and its Shiny) can be used as a profile picture
@@ -108,6 +116,18 @@ even without a key.
 
 Pushing to `master` runs the tests, builds, and deploys to GitHub Pages
 (`.github/workflows/deploy.yml`).
+
+## Releasing a new version (patch notes)
+
+Players see a "What's new" window once after each update (and can reopen it from the version
+label next to the logo). To ship a version:
+
+1. Bump `"version"` in `package.json` (e.g. `0.3.1` → `0.3.2`).
+2. Add an entry for that exact version at the top of `PATCH_NOTES` in `src/data/patchNotes.ts`
+   (sections such as New / Improvements / Fixes / Notes).
+
+`npm test` fails if the newest patch note doesn't match `package.json`, so a version can't be
+deployed without its notes.
 
 ## Project structure
 

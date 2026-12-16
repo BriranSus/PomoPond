@@ -9,6 +9,7 @@ interface DevToolsPanelProps {
   onForceShinyChange: (on: boolean) => void;
   snapshot: MusicEngineSnapshot;
   lastSessionMinutes: number;
+  lastGamingMinutes: number;
   /** Friend flags as this client sees them (the server re-checks them on hatch) */
   friend: { inTank: boolean; synced: boolean; duo: boolean };
 }
@@ -23,6 +24,7 @@ export const DevToolsPanel: React.FC<DevToolsPanelProps> = ({
   onForceShinyChange,
   snapshot,
   lastSessionMinutes,
+  lastGamingMinutes,
   friend,
 }) => {
   const [open, setOpen] = useState(false);
@@ -37,6 +39,7 @@ export const DevToolsPanel: React.FC<DevToolsPanelProps> = ({
   const ctx = buildHatchContext({
     now,
     lastSessionMinutes,
+    lastGamingMinutes,
     danceMode: snapshot.danceMode,
     isAudioMutedOrPaused: snapshot.isSilent,
     hasFriendInTank: friend.inTank,
@@ -88,8 +91,14 @@ export const DevToolsPanel: React.FC<DevToolsPanelProps> = ({
               <span className="text-teal-200">{snapshot.isSilent ? 'yes' : 'no'}</span>
             </div>
             <div>
-              Egg finished by: <span className="text-teal-200">{lastSessionMinutes || '—'}</span>
-              {lastSessionMinutes ? ' min session' : ''}
+              Egg finished by:{' '}
+              <span className="text-teal-200">
+                {lastGamingMinutes
+                  ? `${lastGamingMinutes} min gaming`
+                  : lastSessionMinutes
+                  ? `${lastSessionMinutes} min focus`
+                  : '—'}
+              </span>
             </div>
             <div>
               Friend in tank: {yesNo(friend.inTank)} · Synced: {yesNo(friend.synced)} · Duo egg:{' '}

@@ -17,6 +17,7 @@ function ctx(over: Partial<HatchContext> & { at?: [number, number, number, numbe
   return {
     now: new Date(y, m - 1, d, h, 30),
     lastSessionMinutes: 25,
+    lastGamingMinutes: 0,
     danceMode: 'normal',
     isAudioMutedOrPaused: false,
     hasFriendInTank: false,
@@ -30,12 +31,13 @@ const at = (y: number, m: number, d: number, h: number): [number, number, number
 const PLAIN_DAY = at(2027, 3, 9, 15); // Tuesday 9 Mar 2027, 15:xx — no date conditions
 
 describe('species catalog (0.3.0-A)', () => {
-  it('has 30 species with exactly 3 conditional fish per rarity', () => {
-    expect(FISH_SPECIES).toHaveLength(30);
-    expect(new Set(FISH_SPECIES.map((s) => s.id)).size).toBe(30);
+  it('has 33 species: 3 conditional fish per rarity, plus a gaming fish in rare / epic / legendary', () => {
+    expect(FISH_SPECIES).toHaveLength(33);
+    expect(new Set(FISH_SPECIES.map((s) => s.id)).size).toBe(33);
+    const conditionalPerTier = { common: 3, uncommon: 3, rare: 4, epic: 4, legendary: 4 };
     for (const rarity of RARITY_ORDER) {
       const tier = FISH_SPECIES.filter((s) => s.rarity === rarity);
-      expect(tier.filter((s) => s.subRarity === 'conditional')).toHaveLength(3);
+      expect(tier.filter((s) => s.subRarity === 'conditional')).toHaveLength(conditionalPerTier[rarity]);
       expect(tier.filter((s) => s.subRarity !== 'conditional').map((s) => s.subRarity).sort()).toEqual(
         ['rare-in-tier', 'standard', 'variant']
       );
@@ -44,7 +46,7 @@ describe('species catalog (0.3.0-A)', () => {
 
   it('conditional fish have a unique condition, a story and a number-free hint', () => {
     const conditional = FISH_SPECIES.filter((s) => s.subRarity === 'conditional');
-    expect(new Set(conditional.map((s) => s.condition)).size).toBe(15);
+    expect(new Set(conditional.map((s) => s.condition)).size).toBe(18);
     for (const s of conditional) {
       expect(s.condition, s.id).toBeTruthy();
       expect(s.hint, s.id).toBeTruthy();
@@ -65,7 +67,16 @@ describe('species catalog (0.3.0-A)', () => {
       'sunbeam-angelfish': 220, 'turbo-triggerfish': 270, 'silent-monkfish': 310,
       'abyssal-nautilus': 850, 'harmony-ray': 1000, 'solstice-jelly': 1180,
       'eclipse-koi': 3800, 'hyperdrive-leviathan': 4600, 'covenant-dragon': 5400,
+      'joystick-tetra': 290, 'raid-manta': 1100, 'final-boss-leviathan': 5000,
     });
+    const gamingFish = FISH_SPECIES.filter((sp) =>
+      ['game-on', 'weekend-raid', 'final-boss'].includes(sp.condition ?? '')
+    ).map((sp) => [sp.id, sp.rarity]);
+    expect(gamingFish).toEqual([
+      ['joystick-tetra', 'rare'],
+      ['raid-manta', 'epic'],
+      ['final-boss-leviathan', 'legendary'],
+    ]);
   });
 });
 
@@ -174,12 +185,62 @@ describe('session, music and social conditions', () => {
   });
 });
 
+describe('gaming conditions', () => {
+  const SAT = (h: number) => at(2027, 3, 6, h); // Saturday 6 Mar 2027
+  const SUN = (h: number) => at(2027, 3, 7, h);
+  const FRI = (h: number) => at(2027, 3, 12, h);
+  const TUE = (h: number) => at(2027, 3, 9, h);
+
+  it('game-on (Joystick Tetra): a gaming session of 45 min or more finished the egg', () => {
+    expect(met('game-on', { lastGamingMinutes: 0 })).toBe(false);
+    expect(met('game-on', { lastGamingMinutes: 44 })).toBe(false);
+    expect(met('game-on', { lastGamingMinutes: 45 })).toBe(true);
+    expect(met('game-on', { lastGamingMinutes: 60 })).toBe(true);
+    expect(met('game-on', { lastGamingMinutes: 120 })).toBe(true);
+    // A focus session never counts as gaming
+    expect(met('game-on', { lastSessionMinutes: 50, lastGamingMinutes: 0 })).toBe(false);
+  });
+
+  it('weekend-raid (Raid Manta): 90+ min of gaming on a weekend', () => {
+    expect(met('weekend-raid', { at: SAT(15), lastGamingMinutes: 90 })).toBe(true);
+    expect(met('weekend-raid', { at: SUN(15), lastGamingMinutes: 120 })).toBe(true);
+    expect(met('weekend-raid', { at: SAT(15), lastGamingMinutes: 60 })).toBe(false);
+    expect(met('weekend-raid', { at: FRI(15), lastGamingMinutes: 90 })).toBe(false);
+    expect(met('weekend-raid', { at: TUE(15), lastGamingMinutes: 120 })).toBe(false);
+  });
+
+  it('final-boss (Final Boss Leviathan): 120 min of gaming, on a weekend, at midnight (22:00–03:59)', () => {
+    expect(met('final-boss', { at: SAT(23), lastGamingMinutes: 120 })).toBe(true);
+    expect(met('final-boss', { at: SUN(2), lastGamingMinutes: 120 })).toBe(true); // Saturday night
+    expect(met('final-boss', { at: SUN(3), lastGamingMinutes: 120 })).toBe(true);
+    expect(met('final-boss', { at: SUN(4), lastGamingMinutes: 120 })).toBe(false);
+    expect(met('final-boss', { at: SAT(21), lastGamingMinutes: 120 })).toBe(false);
+    expect(met('final-boss', { at: SAT(23), lastGamingMinutes: 90 })).toBe(false);
+    expect(met('final-boss', { at: FRI(23), lastGamingMinutes: 120 })).toBe(false); // Friday night
+    expect(met('final-boss', { at: SAT(23), lastSessionMinutes: 50, lastGamingMinutes: 0 })).toBe(false);
+  });
+
+  it('a gaming session does not unlock the long focus conditions', () => {
+    expect(met('long-dive', { lastSessionMinutes: 0, lastGamingMinutes: 120 })).toBe(false);
+    expect(met('hyperdrive', { lastSessionMinutes: 0, lastGamingMinutes: 120, danceMode: 'spin' })).toBe(false);
+  });
+
+  it('a midnight weekend 120 min gaming session unlocks all three gaming fish', () => {
+    const c = ctx({ at: SAT(23), lastSessionMinutes: 0, lastGamingMinutes: 120 });
+    const ids = getEligibleConditionalSpecies(c).map((s) => s.id);
+    expect(ids).toEqual(
+      expect.arrayContaining(['joystick-tetra', 'raid-manta', 'final-boss-leviathan'])
+    );
+  });
+});
+
 describe('hatch context helpers', () => {
   it('buildHatchContext defaults friend features to off and normalizes silence', () => {
     const c = buildHatchContext({ danceMode: 'spin', isAudioMutedOrPaused: true, lastSessionMinutes: -5 });
     expect(c).toMatchObject({
       danceMode: 'normal',
       lastSessionMinutes: 0,
+      lastGamingMinutes: 0,
       hasFriendInTank: false,
       isSyncedWithFriend: false,
       completedDuoSession: false,

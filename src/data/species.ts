@@ -543,6 +543,29 @@ export const FISH_SPECIES: FishSpecies[] = [
     depthRange: [0.7, 0.88],
     shape: 'monkfish',
   },
+  {
+    id: 'joystick-tetra',
+    shinyHue: 120,
+    name: 'Joystick Tetra',
+    rarity: 'rare',
+    subRarity: 'conditional',
+    condition: 'game-on',
+    hint: 'Only shows up when a keeper puts the work away and picks up a controller instead.',
+    baseGoldPerHour: 290,
+    description: `Holy shit it's a RGB Tetra`,
+    story:
+      'Loves to play with its joystick.',
+    colors: {
+      primary: '#22d3ee',
+      secondary: '#7c3aed',
+      accent: '#f472b6',
+      fin: '#a3e635',
+    },
+    size: 0.95,
+    speed: 30,
+    depthRange: [0.28, 0.6],
+    shape: 'tetra',
+  },
 
   // Epic Tier
   {
@@ -614,6 +637,29 @@ export const FISH_SPECIES: FishSpecies[] = [
     depthRange: [0.15, 0.48],
     shape: 'twinjelly',
   },
+  {
+    id: 'raid-manta',
+    shinyHue: 200,
+    name: 'Raid Manta',
+    rarity: 'epic',
+    subRarity: 'conditional',
+    condition: 'weekend-raid',
+    hint: 'Joins the party only for a long raid on a lazy weekend.',
+    baseGoldPerHour: 1100,
+    description: 'A manta ray that stick its hard-earned achievements list on its back.',
+    story:
+      `It grinds game achievements like there's no tomorrow, gaymond part 3.`,
+    colors: {
+      primary: '#7f1d1d',
+      secondary: '#1c1917',
+      accent: '#fbbf24',
+      fin: '#b91c1c',
+    },
+    size: 1.26,
+    speed: 21,
+    depthRange: [0.2, 0.52],
+    shape: 'manta',
+  },
 
   // Legendary Tier
   {
@@ -684,6 +730,29 @@ export const FISH_SPECIES: FishSpecies[] = [
     speed: 18,
     depthRange: [0.22, 0.6],
     shape: 'dragon',
+  },
+  {
+    id: 'final-boss-leviathan',
+    shinyHue: 160,
+    name: 'Final Boss Leviathan',
+    rarity: 'legendary',
+    subRarity: 'conditional',
+    condition: 'final-boss',
+    hint: 'The deepest boss only spawns for the most devoted weekend players, long after the clock strikes twelve.',
+    baseGoldPerHour: 5000,
+    description: 'The final boss of the aquarium. It has three phases',
+    story:
+      'Many keepers have tried to beat it, but none has succeeded',
+    colors: {
+      primary: '#111827',
+      secondary: '#4c1d95',
+      accent: '#ef4444',
+      fin: '#a855f7',
+    },
+    size: 1.46,
+    speed: 17,
+    depthRange: [0.3, 0.66],
+    shape: 'leviathan',
   },
 ];
 

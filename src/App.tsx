@@ -24,6 +24,7 @@ import { tankRoom } from './room/TankRoomClient';
 import { isDuoMinutes } from './room/roomProtocol';
 import { parseYouTubeUrl } from './audio/providers/YouTubeProvider';
 import { Notice, NoticeToast, NoticeTone } from './components/NoticeToast';
+import { PatchNotesModal } from './components/PatchNotesModal';
 import { PomodoroWidget } from './components/PomodoroWidget';
 import { ProfileModal } from './components/ProfileModal';
 import { DevToolsPanel } from './components/DevToolsPanel';
@@ -31,11 +32,20 @@ import { buildHatchContext, resolveTimeZone, toServerHatchContext } from './util
 import { TitleScreen } from './components/TitleScreen';
 import { TopBar } from './components/TopBar';
 import { EGG_BY_TIER } from './data/eggs';
+import {
+  APP_VERSION,
+  getUnseenPatchNotes,
+  loadLastSeenVersion,
+  PATCH_NOTES,
+  PatchNote,
+  saveLastSeenVersion,
+} from './data/patchNotes';
 import { SPECIES_BY_ID } from './data/species';
 import {
   SessionCompletePayload,
   useBackgroundPomodoro,
 } from './hooks/useBackgroundPomodoro';
+import { useDrinkReminder } from './hooks/useDrinkReminder';
 import { useMusicPreferences } from './hooks/useMusicPreferences';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import {
@@ -60,6 +70,7 @@ import {
   mergeFishRpc,
   releaseFishRpc,
   startFocusSessionRpc,
+  startGamingSessionRpc,
   toggleFishInTankRpc,
 } from './utils/cloudSave';
 import {
@@ -99,6 +110,7 @@ function makeId(): string {
 }
 
 function breakHintFor(nextMode: SessionCompletionEvent['nextMode']): string {
+  if (nextMode === 'gaming') return 'Remember to rest your eyes for a bit.';
   return nextMode === 'longBreak' ? '15m long break ready.' : '5m short break ready.';
 }
 
@@ -131,6 +143,12 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('aquarium');
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [hatchResult, setHatchResult] = useState<HatchResult | null>(null);
+  // Patch notes: shown once per new version after the title screen, or opened from the top bar
+  const [patchNotesView, setPatchNotesView] = useState<{
+    variant: 'update' | 'history';
+    notes: PatchNote[];
+  } | null>(null);
+  const patchNotesCheckedRef = useRef(false);
   const [completionToast, setCompletionToast] =
     useState<SessionCompletionEvent | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -444,7 +462,9 @@ export default function App() {
 
   const applyFocusCompletion = useCallback(
     async (payload: SessionCompletePayload, isRetry: boolean) => {
-      const { nextMode, cycleCount, completedWhileAway } = payload;
+      const { completedMode, nextMode, cycleCount, completedWhileAway } = payload;
+      const isGaming = completedMode === 'gaming';
+      const doneTitle = isGaming ? 'Gaming Session Completed' : 'Pomodoro Completed';
       const result = await completeFocusSessionRpc();
 
       if (!result.ok && result.reason === 'too_early' && !isRetry) {
@@ -461,7 +481,7 @@ export default function App() {
       const breakHint = breakHintFor(nextMode);
       const base: SessionCompletionEvent = {
         id: makeId(),
-        mode: 'focus',
+        mode: isGaming ? 'gaming' : 'focus',
         nextMode,
         completedAt: Date.now(),
         creditedMinutes: 0,
@@ -477,10 +497,13 @@ export default function App() {
           result.reason === 'no_active_session'
             ? "This session wasn't registered with the server when it started, so no reward was given."
             : result.reason === 'too_early'
-            ? 'The server could not confirm the full focus time, so no reward was given.'
+            ? `The server could not confirm the full ${isGaming ? 'gaming' : 'focus'} time, so no reward was given.`
             : `Reward not saved: ${result.error ?? 'server unavailable'}.`;
         setCompletionToast({ ...base, rewardError });
-        sendWindowsNotification('Pomodoro Completed', `Focus finished. ${breakHint}`);
+        sendWindowsNotification(
+          doneTitle,
+          `${isGaming ? 'Gaming session' : 'Focus'} finished. ${breakHint}`
+        );
         musicEngine.playCompletionChime();
         return;
       }
@@ -506,7 +529,7 @@ export default function App() {
       } else {
         body = `Earned +${result.goldBonus} Gold. ${breakHint}`;
       }
-      sendWindowsNotification('Pomodoro Completed', body);
+      sendWindowsNotification(doneTitle, body);
       musicEngine.playCompletionChime();
     },
     []
@@ -515,6 +538,12 @@ export default function App() {
   const handleSessionComplete = useCallback(
     (payload: SessionCompletePayload) => {
       const { completedMode, nextMode, cycleCount, completedWhileAway } = payload;
+      if (completedMode === 'gaming') {
+        // Gaming sessions are credited by the server just like focus sessions
+        if (!sessionRef.current) return;
+        void applyFocusCompletion(payload, false);
+        return;
+      }
       if (completedMode !== 'focus') {
         const isLong = completedMode === 'longBreak';
         setCompletionToast({
@@ -552,6 +581,19 @@ export default function App() {
     onSessionComplete: handleSessionComplete,
   });
 
+  // Drink reminder: a plain repeating reminder next to the timer (no rewards, no server)
+  const drinkReminder = useDrinkReminder(
+    useCallback(() => {
+      showNotice('info', 'Hydration check: time for a glass of water.');
+      sendWindowsNotification(
+        'Time to drink water',
+        'Hydration check from PomoPond: grab a glass of water.',
+        'pomopond-drink-reminder'
+      );
+      musicEngine.playCompletionChime();
+    }, [showNotice])
+  );
+
   const handleRequestNotifications = useCallback(async () => {
     const status = await requestNotificationPermission();
     setNotificationPermission(status);
@@ -579,14 +621,18 @@ export default function App() {
       });
     }
 
-    // A fresh focus session is registered with the server so its reward can be verified.
-    const { mode, status, presetMinutes } = pomodoro.timer;
-    if (mode === 'focus' && status === 'idle' && sessionRef.current) {
-      void startFocusSessionRpc(presetMinutes).then((res) => {
+    // A fresh focus / gaming session is registered with the server so its reward can be
+    // verified. Both share one server slot, so their rewards never stack.
+    const { mode, status, presetMinutes, gamingMinutes } = pomodoro.timer;
+    if ((mode === 'focus' || mode === 'gaming') && status === 'idle' && sessionRef.current) {
+      const kind = mode === 'gaming' ? 'gaming' : 'focus';
+      const register =
+        mode === 'gaming' ? startGamingSessionRpc(gamingMinutes) : startFocusSessionRpc(presetMinutes);
+      void register.then((res) => {
         if (!res.ok) {
           showNotice(
             'error',
-            `Couldn't register this focus session with the server, so it may not earn a reward. ${res.error}`
+            `Couldn't register this ${kind} session with the server, so it may not earn a reward. ${res.error}`
           );
         }
       });
@@ -870,6 +916,7 @@ export default function App() {
     const others = r.participants.filter((p) => !p.isSelf);
     const hatchContext = buildHatchContext({
       lastSessionMinutes: current.incubator.finishedBySessionMinutes ?? 0,
+      lastGamingMinutes: current.incubator.finishedByGamingMinutes ?? 0,
       danceMode: snap.danceMode,
       isAudioMutedOrPaused: snap.isSilent,
       // Informational: the server re-derives these from room heartbeats & Duo records
@@ -950,6 +997,22 @@ export default function App() {
   const aquariumFish =
     session && cloudLoaded ? (visiting ? friendFish : activeFish) : TITLE_PREVIEW_FISH;
 
+  // Once per page load, after the title screen: show the notes of any version not seen yet
+  useEffect(() => {
+    if (!showGameChrome || patchNotesCheckedRef.current) return;
+    patchNotesCheckedRef.current = true;
+    const lastSeen = loadLastSeenVersion();
+    const unseen = getUnseenPatchNotes(lastSeen);
+    if (unseen.length > 0) setPatchNotesView({ variant: 'update', notes: unseen });
+    else if (lastSeen !== APP_VERSION) saveLastSeenVersion(APP_VERSION);
+  }, [showGameChrome]);
+
+  const closePatchNotes = useCallback(() => {
+    // Seen once = don't show this version's notes again (also covers the history view)
+    saveLastSeenVersion(APP_VERSION);
+    setPatchNotesView(null);
+  }, []);
+
   return (
     <div className="relative flex flex-col h-screen w-screen overflow-hidden bg-[#081217] text-slate-100">
       {/* Live Aquarium Background — smoothly scales & unblurs on "Click to Start" */}
@@ -991,6 +1054,8 @@ export default function App() {
         <div className="relative z-10 flex flex-col h-full w-full animate-[fadeIn_350ms_ease-out]">
           {/* Top Status Bar */}
           <TopBar
+            appVersion={APP_VERSION}
+            onOpenPatchNotes={() => setPatchNotesView({ variant: 'history', notes: PATCH_NOTES })}
             gold={gameState.gold}
             activeTankCount={activeFish.length}
             tankCapacity={gameState.tankCapacity}
@@ -1030,6 +1095,7 @@ export default function App() {
                           ? (minutes) => tankRoom.duoCommand('set_duration', minutes)
                           : pomodoro.selectPreset
                       }
+                      onSelectGamingPreset={pomodoro.selectGamingPreset}
                       onSelectMode={pomodoro.selectMode}
                       onSkipBreak={pomodoro.skipBreak}
                       onStart={duoControlsTimer ? handleDuoStart : handleStartFocus}
@@ -1039,6 +1105,7 @@ export default function App() {
                       onOpenShop={() => setActiveTab('shop')}
                       onRequestNotifications={handleRequestNotifications}
                       duo={duoControlsTimer ? { partnerNames: roomPartnerNames } : null}
+                      drinkReminder={drinkReminder}
                     />
                   </div>
                   {(visiting || roomBar) && (
@@ -1104,13 +1171,15 @@ export default function App() {
                     <div className="font-medium text-slate-100">
                       {completionToast.mode === 'focus'
                         ? 'Pomodoro Completed'
+                        : completionToast.mode === 'gaming'
+                        ? 'Gaming Session Completed'
                         : completionToast.mode === 'longBreak'
                         ? 'Long Break Completed'
                         : 'Short Break Completed'}
                       {completionToast.completedWhileAway ? ' (Background)' : ''}
                     </div>
                     <div className="text-slate-400 mt-0.5 leading-relaxed">
-                      {completionToast.mode !== 'focus'
+                      {completionToast.mode !== 'focus' && completionToast.mode !== 'gaming'
                         ? 'Break finished — ready to start your next focus session.'
                         : completionToast.rewardError
                         ? `${completionToast.rewardError} ${breakHintFor(completionToast.nextMode)}`
@@ -1249,6 +1318,7 @@ export default function App() {
               onForceShinyChange={setDevForceShiny}
               snapshot={musicSnapshot}
               lastSessionMinutes={gameState.incubator?.finishedBySessionMinutes ?? 0}
+              lastGamingMinutes={gameState.incubator?.finishedByGamingMinutes ?? 0}
               friend={{
                 inTank: room.isCoop && room.participants.some((p) => !p.isSelf),
                 synced:
@@ -1256,6 +1326,16 @@ export default function App() {
                   room.participants.some((p) => !p.isSelf && p.musicStatus === 'host_sync'),
                 duo: gameState.incubator?.finishedByDuo === true,
               }}
+            />
+          )}
+
+          {/* Patch notes ("What's new" after an update, or the full history) */}
+          {patchNotesView && (
+            <PatchNotesModal
+              notes={patchNotesView.notes}
+              variant={patchNotesView.variant}
+              currentVersion={APP_VERSION}
+              onClose={closePatchNotes}
             />
           )}
 

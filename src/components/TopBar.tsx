@@ -16,6 +16,9 @@ import { formatGold, OfflineGoldSnapshot } from '../utils/offlineGold';
 import { UserAvatar } from './UserAvatar';
 
 interface TopBarProps {
+  /** package.json version; clicking it opens the patch notes */
+  appVersion: string;
+  onOpenPatchNotes: () => void;
   gold: number;
   activeTankCount: number;
   tankCapacity: number;
@@ -34,6 +37,8 @@ interface TopBarProps {
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
+  appVersion,
+  onOpenPatchNotes,
   gold,
   activeTankCount,
   tankCapacity,
@@ -70,8 +75,17 @@ export const TopBar: React.FC<TopBarProps> = ({
           className="w-7 h-7 rounded-lg shadow-sm ring-1 ring-teal-400/20"
         />
         <div className="leading-tight">
-          <div className="text-sm font-semibold tracking-tight text-slate-100">
+          <div className="flex items-center gap-1.5 text-sm font-semibold tracking-tight text-slate-100">
             PomoPond
+            <button
+              type="button"
+              onClick={onOpenPatchNotes}
+              title="Patch notes"
+              aria-label={`Version ${appVersion}: open the patch notes`}
+              className="px-1.5 py-px rounded-md bg-white/[0.05] hover:bg-teal-400/15 border border-white/[0.08] hover:border-teal-400/30 text-[10px] font-medium text-slate-400 hover:text-teal-200 tabular-nums transition-colors cursor-pointer"
+            >
+              v{appVersion}
+            </button>
           </div>
           <div className="text-[11px] text-slate-400 hidden sm:block">
             Focus Workspace
