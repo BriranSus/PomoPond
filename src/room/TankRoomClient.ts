@@ -54,7 +54,11 @@ export interface RoomSnapshot {
   duo: DuoTimerState;
   /** The room's music (what the host's YouTube player is doing) */
   music: MusicSyncState | null;
+  /** Latest YouTube playback state per participant (host and guests), keyed by userId */
+  participantMusic: Record<string, MusicSyncState>;
   listeningAlong: boolean;
+  /** Which participant we are currently listening along with (null when not following anyone) */
+  listeningToUserId: string | null;
   myMusicStatus: MusicStatus;
   /** Bumped when the host announces that their tank changed */
   tankVersion: number;
@@ -180,12 +184,14 @@ export class TankRoomClient {
   private config: RoomConfig = initialRoomConfig();
   private duo: DuoTimerState = initialDuoState();
   private music: MusicSyncState | null = null;
+  private participantMusic: Record<string, MusicSyncState> = {};
   private listeningAlong = false;
+  private listeningToUserId: string | null = null;
   private listeningBefore: ListeningSnapshot | null = null;
   private followLoading = false;
   /** The follow load in progress, so leaving can wait for it before restoring music. */
   private followInFlight: Promise<void> | null = null;
-  /** The host changed something while a follow load was still running. */
+  /** The followed participant changed something while a follow load was still running. */
   private followPending = false;
   private lastFollowLoadAt = 0;
   private followEstablished = false;
@@ -197,6 +203,7 @@ export class TankRoomClient {
   private joinedAt = 0;
 
   private lastPublishedMusic: MusicSyncState | null = null;
+  private lastPublishedVisitorMusic: MusicSyncState | null = null;
   private lastDriftCheck = 0;
   private presenceTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -290,7 +297,10 @@ export class TankRoomClient {
       // Bring newcomers up to date with the room state. realtime-js also reports a join when
       // someone already here updates their presence (headset change): skip those.
       const alreadyHere = Array.isArray(currentPresences) && currentPresences.length > 0;
-      if (this.isHost() && key !== me && !alreadyHere) this.sendFullState();
+      if (key !== me && !alreadyHere) {
+        if (this.isHost()) this.sendFullState();
+        else this.publishVisitorMusic(true);
+      }
     });
     channel.on('broadcast', { event: ROOM_BROADCAST_EVENT }, ({ payload }) => {
       if (gen === this.generation) this.onBroadcast(payload);
@@ -302,7 +312,10 @@ export class TankRoomClient {
         this.connection = 'live';
         this.errorMessage = null;
         void channel.track(this.presenceMeta());
-        if (!this.isHost()) this.send({ type: 'state_request', from: me });
+        if (!this.isHost()) {
+          this.send({ type: 'state_request', from: me });
+          this.publishVisitorMusic(true);
+        }
         this.emit();
       } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
         this.connection = 'error';
@@ -435,13 +448,21 @@ export class TankRoomClient {
     else this.send({ type: 'queue_skip', from: this.identity.userId });
   }
 
-  /** Visitor: follow the host's music (blue headset) or go back to your own. */
-  public async setListeningAlong(on: boolean): Promise<void> {
-    if (this.isHost() || !this.hostId) return;
+  /**
+   * Follow another participant's YouTube music (defaults to the host; hosts can pass a
+   * guest's userId to listen along with the guest), or stop and go back to your own music.
+   */
+  public async setListeningAlong(on: boolean, targetUserId?: string): Promise<void> {
+    if (!this.hostId || !this.identity) return;
     if (on) {
-      if (this.listeningAlong || !this.snapshot.isCoop) return;
-      this.listeningBefore = this.deps.engine.captureListening();
+      const target = targetUserId ?? this.hostId;
+      if (!target || target === this.identity.userId || !this.snapshot.isCoop) return;
+      if (this.listeningAlong && this.listeningToUserId === target) return;
+      if (!this.listeningAlong) {
+        this.listeningBefore = this.deps.engine.captureListening();
+      }
       this.listeningAlong = true;
+      this.listeningToUserId = target;
       this.followEstablished = false;
       this.emit();
       await this.followRoomMusic(true);
@@ -472,7 +493,9 @@ export class TankRoomClient {
     this.config = { ...initialRoomConfig(), updatedAt: stamp };
     this.duo = { ...initialDuoState(), updatedAt: stamp };
     this.music = null;
+    this.participantMusic = {};
     this.lastPublishedMusic = null;
+    this.lastPublishedVisitorMusic = null;
     this.tankVersion = 0;
   }
 
@@ -537,16 +560,30 @@ export class TankRoomClient {
     );
     this.loadMissingProfiles();
     const hostOnline = this.participants.some((p) => p.userId === this.hostId);
+    const presentIds = new Set(this.participants.map((p) => p.userId));
+    for (const uid of Object.keys(this.participantMusic)) {
+      if (!presentIds.has(uid)) {
+        delete this.participantMusic[uid];
+      }
+    }
 
     if (!this.isHost()) {
       if (hostOnline && !wasHostOnline) {
         // The host (re)joined: forget any cached state and ask for the current one
         this.resetRoomState(false);
         this.send({ type: 'state_request', from: this.identity.userId });
+        this.publishVisitorMusic(true);
       } else if (!hostOnline && wasHostOnline) {
         this.music = null;
         void this.stopListeningAlong(true);
       }
+    }
+    if (
+      this.listeningAlong &&
+      this.listeningToUserId &&
+      !presentIds.has(this.listeningToUserId)
+    ) {
+      void this.stopListeningAlong(true);
     }
     this.emit();
     this.updateHeartbeat();
@@ -588,8 +625,11 @@ export class TankRoomClient {
 
   private onPresenceLost(): void {
     this.participants = this.participants.filter((p) => p.isSelf);
+    this.participantMusic = {};
     if (!this.isHost()) {
       this.music = null;
+    }
+    if (this.listeningAlong) {
       void this.stopListeningAlong(true);
     }
     this.updateHeartbeat();
@@ -627,7 +667,7 @@ export class TankRoomClient {
           if (this.isHost()) return;
           if (this.music && msg.updatedAt < this.music.updatedAt) return;
           const prev = this.music;
-          this.music = {
+          const nextMusic: MusicSyncState = {
             videoId: msg.videoId,
             title: msg.title,
             isPlaying: msg.isPlaying,
@@ -635,9 +675,13 @@ export class TankRoomClient {
             updatedAt: msg.updatedAt,
             jointKey: msg.jointKey,
           };
+          this.music = nextMusic;
+          this.participantMusic = { ...this.participantMusic, [msg.from]: nextMusic };
           const changed =
             !prev || prev.videoId !== msg.videoId || prev.isPlaying !== msg.isPlaying;
-          void this.followRoomMusic(changed);
+          if (this.listeningAlong && this.listeningToUserId === msg.from) {
+            void this.followRoomMusic(changed);
+          }
           break;
         }
         case 'tank_changed':
@@ -647,6 +691,38 @@ export class TankRoomClient {
           break;
       }
       this.emit();
+      return;
+    }
+
+    // Visitor music broadcast: anyone in the room (including the host!) can listen along
+    if (msg.type === 'participant_music') {
+      if (msg.from === this.identity.userId) return;
+      if (!this.participants.some((p) => p.userId === msg.from)) return;
+      const prev = this.participantMusic[msg.from];
+      if (prev && msg.updatedAt < prev.updatedAt) return;
+      const nextMusic: MusicSyncState = {
+        videoId: msg.videoId,
+        title: msg.title,
+        isPlaying: msg.isPlaying,
+        timestampSec: msg.timestampSec,
+        updatedAt: msg.updatedAt,
+        jointKey: null,
+      };
+      this.participantMusic = { ...this.participantMusic, [msg.from]: nextMusic };
+      const changed =
+        !prev || prev.videoId !== msg.videoId || prev.isPlaying !== msg.isPlaying;
+      if (this.listeningAlong && this.listeningToUserId === msg.from) {
+        void this.followRoomMusic(changed);
+      }
+      this.emit();
+      return;
+    }
+
+    // Requests from visitors: state_request also prompts other visitors to share their track
+    if (msg.type === 'state_request' && !this.isHost()) {
+      if (this.participants.some((p) => p.userId === msg.from)) {
+        this.publishVisitorMusic(true);
+      }
       return;
     }
 
@@ -746,8 +822,9 @@ export class TankRoomClient {
       if (onFollow) {
         this.followEstablished = true;
       } else if (this.followEstablished) {
-        // The listener picked their own music: they left the host's audio (red headset)
+        // The listener picked their own music: they left the followed participant's audio
         this.listeningAlong = false;
+        this.listeningToUserId = null;
         this.listeningBefore = null;
         this.followEstablished = false;
         this.emit();
@@ -759,7 +836,10 @@ export class TankRoomClient {
     if (this.isHost()) {
       this.learnJointTitle(snap);
       this.publishHostMusic(false);
-    } else if (this.listeningAlong && Date.now() - this.lastDriftCheck > DRIFT_CHECK_MS) {
+    } else if (!this.listeningAlong) {
+      this.publishVisitorMusic(false);
+    }
+    if (this.listeningAlong && Date.now() - this.lastDriftCheck > DRIFT_CHECK_MS) {
       this.lastDriftCheck = Date.now();
       void this.followRoomMusic(false);
     }
@@ -808,6 +888,7 @@ export class TankRoomClient {
     if (!this.isHost() || !this.identity) return;
     const next = this.hostMusicFromEngine();
     this.music = next;
+    this.participantMusic = { ...this.participantMusic, [this.identity.userId]: next };
     const last = this.lastPublishedMusic;
     const shouldSend =
       force ||
@@ -825,6 +906,40 @@ export class TankRoomClient {
       this.send({ type: 'music_sync', from: this.identity.userId, ...next });
     }
     this.emit();
+  }
+
+  /** Visitor: share own YouTube playback state so the host (or another guest) can listen along. */
+  private publishVisitorMusic(force: boolean): void {
+    if (this.isHost() || !this.identity) return;
+    const snap = this.deps.engine.getSnapshot();
+    const isOwnYouTube =
+      snap.activeProvider === 'youtube' &&
+      snap.queue.sourceId !== ROOM_FOLLOW_SOURCE_ID &&
+      Boolean(snap.track.videoId);
+    const next: MusicSyncState = {
+      videoId: isOwnYouTube ? snap.track.videoId ?? null : null,
+      title: isOwnYouTube ? snap.track.title : '',
+      isPlaying: isOwnYouTube && snap.isPlaying,
+      timestampSec: isOwnYouTube ? snap.track.currentTimeSec : 0,
+      updatedAt: this.nowServer(),
+      jointKey: null,
+    };
+    this.participantMusic = { ...this.participantMusic, [this.identity.userId]: next };
+    const last = this.lastPublishedVisitorMusic;
+    const shouldSend =
+      force ||
+      !last ||
+      last.videoId !== next.videoId ||
+      last.isPlaying !== next.isPlaying ||
+      last.title !== next.title ||
+      (next.isPlaying &&
+        (Math.abs(expectedPositionSec(last, next.updatedAt) - next.timestampSec) > 2 ||
+          next.updatedAt - last.updatedAt > MUSIC_REFRESH_MS));
+    if (!shouldSend) return;
+    this.lastPublishedVisitorMusic = next;
+    if (this.participants.length >= 2 || force) {
+      this.send({ type: 'participant_music', from: this.identity.userId, ...next });
+    }
   }
 
   /** Host: replace the "YouTube video" placeholder of link-added tracks with the real title. */
@@ -847,20 +962,21 @@ export class TankRoomClient {
    * applied when the host changed something (`hostChanged`), so a listener who pauses their
    * own player is not forced to resume by the periodic refresh.
    */
-  private async followRoomMusic(hostChanged: boolean): Promise<void> {
-    if (!this.listeningAlong || this.isHost()) return;
+  private async followRoomMusic(sourceChanged: boolean): Promise<void> {
+    if (!this.listeningAlong || !this.listeningToUserId) return;
     if (this.followLoading) {
       // Re-applied as soon as the current load finishes (see below)
-      if (hostChanged) this.followPending = true;
+      if (sourceChanged) this.followPending = true;
       return;
     }
-    const m = this.music;
+    const targetId = this.listeningToUserId;
+    const m = targetId === this.hostId ? this.music : this.participantMusic[targetId] ?? null;
     const snap = this.deps.engine.getSnapshot();
     const onFollow =
       snap.activeProvider === 'youtube' && snap.queue.sourceId === ROOM_FOLLOW_SOURCE_ID;
 
     if (!m || !m.videoId) {
-      if (onFollow && snap.isPlaying && hostChanged) await this.deps.engine.pause();
+      if (onFollow && snap.isPlaying && sourceChanged) await this.deps.engine.pause();
       return;
     }
 
@@ -868,7 +984,7 @@ export class TankRoomClient {
     if (!onFollow || snap.track.videoId !== m.videoId) {
       // The periodic check also repairs a listener stuck on the wrong video, throttled so a
       // slow player is not reloaded over and over
-      if (!hostChanged && Date.now() - this.lastFollowLoadAt < FOLLOW_RELOAD_THROTTLE_MS) return;
+      if (!sourceChanged && Date.now() - this.lastFollowLoadAt < FOLLOW_RELOAD_THROTTLE_MS) return;
       const gen = this.generation;
       const loadedVideoId = m.videoId;
       this.followLoading = true;
@@ -884,7 +1000,7 @@ export class TankRoomClient {
             m.isPlaying ? expected + 1 : expected,
             m.isPlaying,
             ROOM_FOLLOW_SOURCE_ID,
-            () => !this.listeningAlong || gen !== this.generation
+            () => !this.listeningAlong || this.listeningToUserId !== targetId || gen !== this.generation
           );
         } finally {
           this.followLoading = false;
@@ -896,11 +1012,19 @@ export class TankRoomClient {
       } finally {
         if (this.followInFlight === load) this.followInFlight = null;
       }
-      // The host moved on while we were loading: catch up right away
+      // The followed participant moved on while we were loading: catch up right away
+      const latest =
+        this.listeningToUserId === this.hostId
+          ? this.music
+          : this.listeningToUserId
+          ? this.participantMusic[this.listeningToUserId] ?? null
+          : null;
       if (
         this.listeningAlong &&
         gen === this.generation &&
-        (this.followPending || (this.music?.videoId ?? null) !== loadedVideoId)
+        (this.followPending ||
+          this.listeningToUserId !== targetId ||
+          (latest?.videoId ?? null) !== loadedVideoId)
       ) {
         this.followPending = false;
         await this.followRoomMusic(true);
@@ -908,7 +1032,7 @@ export class TankRoomClient {
       return;
     }
 
-    if (hostChanged) {
+    if (sourceChanged) {
       if (m.isPlaying && !snap.isPlaying) await this.deps.engine.play();
       else if (!m.isPlaying && snap.isPlaying) await this.deps.engine.pause();
     }
@@ -929,6 +1053,7 @@ export class TankRoomClient {
     const before = this.listeningBefore;
     const wasFollowing = this.listeningAlong;
     this.listeningAlong = false;
+    this.listeningToUserId = null;
     this.listeningBefore = null;
     this.followEstablished = false;
     this.followPending = false;
@@ -1009,7 +1134,9 @@ export class TankRoomClient {
       config: this.config,
       duo: this.duo,
       music: this.music,
+      participantMusic: this.participantMusic,
       listeningAlong: this.listeningAlong,
+      listeningToUserId: this.listeningToUserId,
       myMusicStatus: this.myMusicStatus,
       tankVersion: this.tankVersion,
       realtimeAvailable: this.deps.realtime.isConfigured,

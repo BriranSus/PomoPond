@@ -1,5 +1,6 @@
 import { User } from '@supabase/supabase-js';
 import { normalizeMusicPreferences } from '../audio/musicPreferences';
+import { EGG_BY_TIER } from '../data/eggs';
 import { supabase } from '../lib/supabase';
 import {
   GameState,
@@ -21,6 +22,10 @@ import { createStarterGameState, normalizeFishdex } from './storage';
  * the action and returns the updated save row.
  */
 
+export type ServerActiveFocus =
+  | { kind: 'focus'; startedAtMs: number; minutes: 15 | 25 | 50; duo: boolean }
+  | { kind: 'gaming'; startedAtMs: number; minutes: GamingMinutes; duo: false };
+
 interface GameSaveRow {
   user_id: string;
   gold: number | string;
@@ -32,7 +37,54 @@ interface GameSaveRow {
     string,
     { discovered?: boolean; maxStars?: number; totalHatched?: number; hasShiny?: boolean }
   >;
+  active_focus?: { startedAt?: string; minutes?: number; duo?: boolean; kind?: string } | null;
   updated_at?: string;
+}
+
+function normalizeIncubator(raw: IncubatorState | null | undefined): IncubatorState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const tier = raw.eggTier;
+  const eggConfig = tier ? EGG_BY_TIER[tier] : undefined;
+  if (!eggConfig) return null;
+  const totalRaw = Number(raw.totalMinutes);
+  const totalMinutes =
+    Number.isFinite(totalRaw) && totalRaw > 0 ? Math.round(totalRaw) : eggConfig.incubationMinutes;
+  const remRaw = Number(raw.minutesRemaining);
+  const minutesRemaining = Number.isFinite(remRaw)
+    ? Math.max(0, Math.round(remRaw))
+    : totalMinutes;
+  return {
+    eggTier: tier,
+    minutesRemaining,
+    totalMinutes,
+    ...(typeof raw.finishedBySessionMinutes === 'number'
+      ? { finishedBySessionMinutes: raw.finishedBySessionMinutes }
+      : {}),
+    ...(typeof raw.finishedByGamingMinutes === 'number'
+      ? { finishedByGamingMinutes: raw.finishedByGamingMinutes }
+      : {}),
+    ...(raw.finishedByDuo === true ? { finishedByDuo: true } : {}),
+  };
+}
+
+function parseServerActiveFocus(
+  raw: GameSaveRow['active_focus']
+): ServerActiveFocus | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const minutes = raw.minutes;
+  const startedAtMs = typeof raw.startedAt === 'string' ? Date.parse(raw.startedAt) : NaN;
+  if (!Number.isFinite(startedAtMs)) return null;
+  if (raw.kind === 'gaming') {
+    if (minutes !== 45 && minutes !== 60 && minutes !== 90 && minutes !== 120) return null;
+    return { kind: 'gaming', startedAtMs, minutes, duo: false };
+  }
+  if (minutes !== 15 && minutes !== 25 && minutes !== 50) return null;
+  return {
+    kind: 'focus',
+    startedAtMs,
+    minutes,
+    duo: raw.duo === true,
+  };
 }
 
 function normalizeOwnedFish(fish: OwnedFish): OwnedFish {
@@ -58,7 +110,7 @@ export function rowToGameState(row: GameSaveRow): GameState {
       typeof row.tank_capacity === 'number' && row.tank_capacity > 0
         ? row.tank_capacity
         : 10,
-    incubator: row.incubator ?? null,
+    incubator: normalizeIncubator(row.incubator),
     ownedFish: Array.isArray(row.owned_fish) ? row.owned_fish.map(normalizeOwnedFish) : [],
     fishdex: normalizeFishdex(
       row.fishdex as Record<
@@ -154,11 +206,18 @@ export async function fetchOrCreateProfile(user: User): Promise<UserProfile> {
   return (data as UserProfile | null) ?? fallbackProfile(user);
 }
 
-export async function fetchOrCreateGameSave(userId: string): Promise<GameState> {
+export interface LoadedGameSave {
+  state: GameState;
+  activeFocus: ServerActiveFocus | null;
+}
+
+export async function fetchOrCreateGameSave(userId: string): Promise<LoadedGameSave> {
   const select = () =>
     supabase
       .from('game_saves')
-      .select('user_id, gold, last_collected_at, tank_capacity, incubator, owned_fish, fishdex, updated_at')
+      .select(
+        'user_id, gold, last_collected_at, tank_capacity, incubator, owned_fish, fishdex, active_focus, updated_at'
+      )
       .eq('user_id', userId)
       .maybeSingle();
 
@@ -167,7 +226,14 @@ export async function fetchOrCreateGameSave(userId: string): Promise<GameState> 
     await ensureUserRows();
     ({ data } = await select());
   }
-  return data ? rowToGameState(data as GameSaveRow) : createStarterGameState();
+  if (!data) {
+    return { state: createStarterGameState(), activeFocus: null };
+  }
+  const row = data as GameSaveRow;
+  return {
+    state: rowToGameState(row),
+    activeFocus: parseServerActiveFocus(row.active_focus),
+  };
 }
 
 // --- Music preferences (private user_settings table) ----------------------------
@@ -328,25 +394,56 @@ export interface DuoSessionRef {
   roomHostId: string;
 }
 
-export function startFocusSessionRpc(minutes: 15 | 25 | 50, duo?: DuoSessionRef) {
+export async function startFocusSessionRpc(minutes: 15 | 25 | 50, duo?: DuoSessionRef) {
   // duo: registered as a Duo; resumed: this Duo session was already running (page reload)
-  return callRpc<{ started_at: string; minutes: number; duo?: boolean; resumed?: boolean }>(
-    'start_focus_session',
-    {
+  const res = await callRpc<{
+    started_at: string;
+    minutes: number;
+    duo?: boolean;
+    resumed?: boolean;
+    auto_credited_previous?: boolean;
+    save?: GameSaveRow | null;
+  }>('start_focus_session', {
     p_minutes: minutes,
-      ...(duo ? { p_duo: { sessionId: duo.sessionId, roomHostId: duo.roomHostId } } : {}),
-    }
-  );
+    ...(duo ? { p_duo: { sessionId: duo.sessionId, roomHostId: duo.roomHostId } } : {}),
+  });
+  if (!res.ok) return res;
+  return {
+    ok: true as const,
+    data: {
+      started_at: res.data.started_at,
+      minutes: res.data.minutes,
+      duo: res.data.duo,
+      resumed: res.data.resumed,
+      autoCreditedPrevious: res.data.auto_credited_previous === true,
+      state: res.data.save ? rowToGameState(res.data.save) : undefined,
+    },
+  };
 }
 
 /**
  * Registers a Gaming Timer session (45 / 60 / 90 / 120 min). It takes the same server slot as
  * a focus session, so the two never run (or get rewarded) at the same time.
  */
-export function startGamingSessionRpc(minutes: GamingMinutes) {
-  return callRpc<{ started_at: string; minutes: number; kind: 'gaming' }>('start_gaming_session', {
-    p_minutes: minutes,
-  });
+export async function startGamingSessionRpc(minutes: GamingMinutes) {
+  const res = await callRpc<{
+    started_at: string;
+    minutes: number;
+    kind: 'gaming';
+    auto_credited_previous?: boolean;
+    save?: GameSaveRow | null;
+  }>('start_gaming_session', { p_minutes: minutes });
+  if (!res.ok) return res;
+  return {
+    ok: true as const,
+    data: {
+      started_at: res.data.started_at,
+      minutes: res.data.minutes,
+      kind: 'gaming' as const,
+      autoCreditedPrevious: res.data.auto_credited_previous === true,
+      state: res.data.save ? rowToGameState(res.data.save) : undefined,
+    },
+  };
 }
 
 export type FocusCompletionResult =

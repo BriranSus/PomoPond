@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { AlertCircle, LogIn, LogOut, UserPlus } from 'lucide-react';
+import { AlertCircle, LogIn, LogOut, ScrollText, UserPlus } from 'lucide-react';
 import { APP_VERSION, PATCH_NOTES } from '../data/patchNotes';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { UserProfile } from '../types';
@@ -17,6 +17,8 @@ interface TitleScreenProps {
   onOpenAuth: (mode: AuthModalMode) => void;
   onClickToStart: () => void;
   onSignOut: () => void;
+  /** Opens the patch notes history */
+  onOpenPatchNotes: () => void;
 }
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
@@ -28,6 +30,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onOpenAuth,
   onClickToStart,
   onSignOut,
+  onOpenPatchNotes,
 }) => {
   const displayName =
     profile?.display_name ||
@@ -156,13 +159,27 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           )}
         </div>
 
-        <div className="mt-6 space-y-1.5 text-[10px] text-slate-500">
+        <div className="mt-6 space-y-2 text-[10px] text-slate-500">
           {/* Version + headline come from package.json and the newest patch note */}
           <div>
             Beta v{APP_VERSION}
             {LATEST_PATCH_NOTE?.version === APP_VERSION && LATEST_PATCH_NOTE.title
               ? ` · ${LATEST_PATCH_NOTE.title}`
               : ''}
+          </div>
+          <div>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenPatchNotes();
+              }}
+              onKeyDown={(e) => e.stopPropagation()}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-[11px] text-teal-200/90 hover:text-teal-100 transition-colors cursor-pointer"
+            >
+              <ScrollText className="w-3 h-3" />
+              What&apos;s New · Patch Notes
+            </button>
           </div>
           <div className="flex items-center justify-center gap-3 text-slate-400">
             <a

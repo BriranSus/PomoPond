@@ -372,6 +372,11 @@ export interface QueueSkipMessage {
   type: 'queue_skip';
   from: string;
 }
+/** Visitor -> room: lets the host (or other visitors) listen along to a guest's YouTube music */
+export interface ParticipantMusicMessage extends MusicSyncState {
+  type: 'participant_music';
+  from: string;
+}
 
 export type RoomMessage =
   | TimerSyncMessage
@@ -381,7 +386,8 @@ export type RoomMessage =
   | StateRequestMessage
   | TimerCommandMessage
   | QueueAddMessage
-  | QueueSkipMessage;
+  | QueueSkipMessage
+  | ParticipantMusicMessage;
 
 export const HOST_MESSAGE_TYPES: ReadonlySet<RoomMessage['type']> = new Set([
   'timer_sync',
@@ -437,21 +443,22 @@ export function parseRoomMessage(raw: unknown): RoomMessage | null {
       const duo = parseDuoFields(r);
       return duo ? { type: 'timer_sync', from, ...duo } : null;
     }
-    case 'music_sync': {
+    case 'music_sync':
+    case 'participant_music': {
       const videoId = r.videoId === null || r.videoId === undefined ? null : r.videoId;
       if (videoId !== null && !isValidVideoId(videoId)) return null;
       const ts = finiteNumber(r.timestampSec);
       const updatedAt = finiteNumber(r.updatedAt);
       if (ts === null || updatedAt === null) return null;
       return {
-        type: 'music_sync',
+        type: r.type,
         from,
         videoId: videoId as string | null,
         title: str(r.title, 200) ?? '',
         isPlaying: r.isPlaying === true && videoId !== null,
         timestampSec: Math.max(0, ts),
         updatedAt,
-        jointKey: str(r.jointKey, 80),
+        jointKey: r.type === 'music_sync' ? str(r.jointKey, 80) : null,
       };
     }
     case 'room_config': {

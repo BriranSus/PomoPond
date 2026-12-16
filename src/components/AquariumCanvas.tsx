@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { getFishEffectiveGoldPerHour, SPECIES_BY_ID } from '../data/species';
 import { DanceMode, OwnedFish, RARITY_META } from '../types';
-import { drawFishOnContext } from '../utils/fishArt';
+import { drawFishEdgeProfile, drawFishOnContext } from '../utils/fishArt';
 import { ShinyBadge } from './ShinyBadge';
 
 interface AquariumCanvasProps {
@@ -10,10 +10,10 @@ interface AquariumCanvasProps {
   danceMode?: DanceMode;
 }
 
-/** Dance tempo: bounce ≈ 128 BPM (one hop per beat), spin ≈ 172 BPM (one turn every two beats). */
+/** Dance tempo: bounce ≈ 128 BPM (one hop per beat), spin ≈ 172 BPM (one full 360° spin every two beats). */
 const BOUNCE_BEAT_HZ = 128 / 60;
-const SPIN_BEAT_HZ = 250 / 60;
-/** Full turns per second of the spin dance (continuous, no rest between turns). */
+const SPIN_BEAT_HZ = 172 / 60;
+/** Full 360° turns per second of the spin dance (continuous, no rest between turns). */
 const SPIN_TURNS_PER_SEC = SPIN_BEAT_HZ / 2;
 /** Peak vertical stretch / squash of the bounce dance (fraction of the sprite height). */
 const BOUNCE_STRETCH = 0.6;
@@ -25,6 +25,11 @@ function easeOutQuad(t: number): number {
 
 function easeInQuad(t: number): number {
   return t * t;
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
 }
 
 /**
@@ -328,11 +333,11 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
             bounceBlend *
             (reducedMotion ? 0.35 : 1)
           : 0;
-      const bounceScaleY = 1 + bounceAmount;
-      // Roughly keeps the volume: taller sprite -> slightly narrower, squashed -> wider
-      const bounceScaleX = 1 - bounceAmount * 0.6;
 
-      // Spin: continuous turntable rotation around the fish's vertical axis
+      // Spin: continuous 3D turntable rotation around the fish's vertical axis (Y / Z-up).
+      // Uses fixed transform order (no scale-before-rotate shear), suppresses bounce X-stretch
+      // while spinning, and crossfades into a rounded 3D front/back cross-section at edge-on
+      // angles so the fish genuinely turns in 3D instead of squishing or elongating horizontally.
       const TURN = Math.PI * 2;
       if (mode === 'spin') {
         spinSpeed += (1 - spinSpeed) * (1 - Math.exp(-dt * 6));
@@ -352,15 +357,31 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
           spinAngle %= TURN * 1000; // keep the number small on long sessions
         }
       }
-      // A 2D sprite turning around its vertical axis: the width follows cos(angle) and the
-      // sprite shows its other side (mirrored) for the back half of the turn
-      let spinScaleX = 1;
-      if (spinAngle > 0) {
-        const c = Math.cos(spinAngle);
-        spinScaleX = reducedMotion
-          ? 0.85 + 0.15 * c // gentle breathing instead of a full turn
-          : Math.sign(c || 1) * Math.max(0.06, Math.abs(c));
-      }
+
+      const isSpinning = spinAngle > 0;
+      // Suppress bounce stretch while spinning so bounceScaleX never elongates the spinning fish
+      const activeBounce = isSpinning ? bounceAmount * (1 - spinSpeed) : bounceAmount;
+      const activeBounceScaleY = 1 + activeBounce;
+      const activeBounceScaleX = 1 - activeBounce * 0.6;
+
+      // 3D turntable projection parameters
+      const spinCos = isSpinning
+        ? reducedMotion
+          ? 0.92 + 0.08 * Math.cos(spinAngle)
+          : Math.cos(spinAngle)
+        : 1;
+      const spinSin = isSpinning && !reducedMotion ? Math.sin(spinAngle) : 0;
+      const absCos = Math.abs(spinCos);
+      // Subtle 3D perspective: slightly larger & lower as head swings toward the viewer
+      const depthScale = isSpinning && !reducedMotion ? 1 + 0.08 * spinSin : 1;
+      const orbitOffsetY = isSpinning && !reducedMotion ? spinSin * 2.2 : 0;
+      // Smooth crossfade between side sprite and 3D front/back body profile near 90° / 270°
+      const sideAlpha = isSpinning && !reducedMotion ? smoothstep(0.08, 0.34, absCos) : 1;
+      const edgeAlpha = isSpinning && !reducedMotion ? 1 - smoothstep(0.14, 0.44, absCos) : 0;
+      const spinSideScaleX =
+        isSpinning && !reducedMotion
+          ? Math.sign(spinCos || 1) * Math.max(0.14, absCos)
+          : spinCos;
 
       for (const swimmer of swimmersRef.current.values()) {
         const species = SPECIES_BY_ID[swimmer.speciesId];
@@ -417,28 +438,56 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
         const tilt = Math.max(-0.18, Math.min(0.18, (swimmer.vy / Math.max(12, desiredSpeed)) * 0.25));
 
         ctx.save();
-        ctx.translate(drawX, drawY);
-        if (bounceAmount !== 0) {
+        ctx.translate(drawX, drawY + orbitOffsetY);
+        if (activeBounce !== 0) {
           // Anchored near the belly, so the stretch pushes the sprite up and the squash lands
           const anchorY = 14 * species.size * 1.15;
           ctx.translate(0, anchorY);
-          ctx.scale(bounceScaleX, bounceScaleY);
+          ctx.scale(activeBounceScaleX, activeBounceScaleY);
           ctx.translate(0, -anchorY);
         }
-        if (spinScaleX !== 1) {
-          ctx.scale(spinScaleX, 1);
+
+        // Level out pitch tilt while spinning so the vertical turntable axis never shears
+        const baseTilt =
+          species.shape !== 'seahorse' &&
+          species.shape !== 'jellyfish' &&
+          species.shape !== 'twinjelly'
+            ? tilt * swimmer.facing * (isSpinning ? 1 - spinSpeed : 1)
+            : 0;
+
+        if (edgeAlpha > 0.01) {
+          ctx.save();
+          ctx.globalAlpha = edgeAlpha;
+          if (depthScale !== 1) ctx.scale(depthScale, depthScale);
+          drawFishEdgeProfile(ctx, {
+            species,
+            stars: swimmer.stars,
+            phase: swimmer.phase,
+            scale: species.size * 1.15,
+            shiny: swimmer.isShiny,
+            front: spinSin >= 0,
+          });
+          ctx.restore();
         }
-        if (species.shape !== 'seahorse' && species.shape !== 'jellyfish' && species.shape !== 'twinjelly') {
-          ctx.rotate(tilt * swimmer.facing);
+
+        if (sideAlpha > 0.01) {
+          ctx.save();
+          ctx.globalAlpha = sideAlpha;
+          if (baseTilt !== 0) ctx.rotate(baseTilt);
+          if (spinSideScaleX !== 1 || depthScale !== 1) {
+            ctx.scale(spinSideScaleX * depthScale, depthScale);
+          }
+          drawFishOnContext(ctx, {
+            species,
+            stars: swimmer.stars,
+            phase: swimmer.phase,
+            scale: species.size * 1.15,
+            facing: swimmer.facing,
+            shiny: swimmer.isShiny,
+          });
+          ctx.restore();
         }
-        drawFishOnContext(ctx, {
-          species,
-          stars: swimmer.stars,
-          phase: swimmer.phase,
-          scale: species.size * 1.15,
-          facing: swimmer.facing,
-          shiny: swimmer.isShiny,
-        });
+
         ctx.restore();
 
         if (pointer && Math.hypot(pointer.x - drawX, pointer.y - drawY) < 34 * species.size) {

@@ -36,7 +36,8 @@ export const PATCH_NOTES: PatchNote[] = [
           'Gaming Timer: switch the timer to Gaming for 45, 60, 90 or 120 minute sessions. Gaming sessions also incubate your egg (or give +25 Gold when the incubator is empty).',
           'Drink reminder: get a gentle reminder to drink water every 30, 45, 60 or 90 minutes. It runs alongside the Pomodoro or Gaming Timer.',
           'Three new conditional fish. Check the Fishdex for their hints.',
-          'Patch notes: this window shows what changed whenever PomoPond updates. Click the version in the top bar to read it again.',
+          'Patch notes: this window shows what changed whenever PomoPond updates. Click the version in the top bar, or What’s New on the title screen, to read it again.',
+          'Hosts can now click a guest’s avatar in the room bar to see what they are playing and Listen Along to their music.',
         ],
       },
       {
@@ -44,6 +45,13 @@ export const PATCH_NOTES: PatchNote[] = [
         items: [
           'Pick your session length on a new half-circle slider around the countdown.',
           'The playlist header (name, actions and the add-link box) now stays on top while you scroll through the tracks.',
+        ],
+      },
+      {
+        heading: 'Fixes',
+        items: [
+          'The spin dance is now a clean 3D turntable spin: fish no longer stretch or shear while they turn.',
+          'Egg incubation no longer loses progress when a session finishes while the tab is closed or still loading. Finished sessions are recovered and credited automatically.',
         ],
       },
       {

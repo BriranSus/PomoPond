@@ -446,6 +446,30 @@ export function useBackgroundPomodoro({
     []
   );
 
+  /** Resumes a gaming session the server still has running (e.g. after a reload elsewhere). */
+  const resumeGamingSession = useCallback((minutes: GamingMinutes, endTime: number) => {
+    const current = timerRef.current;
+    if (current.status === 'running') return;
+    const durationMs = getDurationMs(minutes);
+    const remaining = Math.max(1000, endTime - Date.now());
+    workerRef.current?.postMessage({ type: 'STOP' });
+    completingLockRef.current = false;
+    const next: TimerPersistedState = {
+      ...current,
+      mode: 'gaming',
+      gamingMinutes: minutes,
+      status: 'running',
+      endTime,
+      remainingMs: remaining,
+      sessionTotalMs: durationMs,
+      sessionCreditMinutes: minutes,
+    };
+    timerRef.current = next;
+    setTimer(next);
+    setDisplayRemainingMs(remaining);
+    workerRef.current?.postMessage({ type: 'START', targetEndTime: endTime });
+  }, []);
+
   const progressRatio =
     timer.sessionTotalMs > 0
       ? Math.max(0, Math.min(1, 1 - displayRemainingMs / timer.sessionTotalMs))
@@ -463,5 +487,6 @@ export function useBackgroundPomodoro({
     pause,
     reset,
     syncExternalFocus,
+    resumeGamingSession,
   };
 }
